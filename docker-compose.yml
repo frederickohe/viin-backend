@@ -104,7 +104,7 @@ services:
       MOOLRE_SENDER_ID: ${MOOLRE_SENDER_ID:-Viin}
       
       # Frontend and Other URLs
-      BASE_FRONTEND_URL: ${BASE_FRONTEND_URL:-https://task.viin.app}
+      BASE_FRONTEND_URL: ${BASE_FRONTEND_URL:-https://deeptown.viin.app}
 
       # Telegram Bot
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
