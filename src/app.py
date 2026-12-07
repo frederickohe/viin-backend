@@ -28,6 +28,7 @@ from core.conversationmanager.controller.conversation_controller import conversa
 from core.memory.controller.memory_controller import memory_routes
 from core.integrations.controller.google_calendar_controller import google_calendar_routes
 from core.trading.controller.trading_controller import trading_routes
+from core.marketing.controller.marketing_controller import marketing_routes
 
 from utilities.dbconfig import Base, engine
 from config import settings
@@ -62,6 +63,12 @@ async def lifespan(app: FastAPI):
             MemorySchedulerService().start()
         except Exception as e:
             logger.warning(f"[APP_STARTUP] Memory scheduler init skipped: {e}")
+        try:
+            from core.marketing.service.scheduler import MarketingScheduler
+
+            MarketingScheduler.start()
+        except Exception as e:
+            logger.warning(f"[APP_STARTUP] Marketing scheduler init skipped: {e}")
     else:
         logger.info("[APP_STARTUP] Memory scheduler disabled for this worker")
 
@@ -102,6 +109,12 @@ async def lifespan(app: FastAPI):
         MemorySchedulerService.shutdown()
     except Exception as e:
         logger.error(f"[APP_SHUTDOWN_ERROR] Error shutting down memory scheduler: {str(e)}")
+    try:
+        from core.marketing.service.scheduler import MarketingScheduler
+
+        MarketingScheduler.shutdown()
+    except Exception as e:
+        logger.error(f"[APP_SHUTDOWN_ERROR] Error shutting down marketing scheduler: {str(e)}")
 
 
 app = FastAPI(
@@ -187,6 +200,11 @@ app.include_router(
     trading_routes,
     prefix="/api/v1/trading",
     tags=["Trading Bot"],
+)
+app.include_router(
+    marketing_routes,
+    prefix="/api/v1/marketing",
+    tags=["Marketing Agent"],
 )
 
 # JWT Authentication Settings

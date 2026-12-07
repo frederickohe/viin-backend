@@ -1,0 +1,346 @@
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from core.marketing.model.marketing import (
+    CatalogItem,
+    ContentTask,
+    ContentVersion,
+    MarketingBusiness,
+    MarketingLesson,
+    MetricSnapshot,
+    PublishJob,
+    StrategyIdea,
+    StrategyWeek,
+)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+def package_dict(item: CatalogItem) -> dict:
+    price = float(item.price_ghs) if item.price_ghs is not None else None
+    return {
+        "id": item.id,
+        "name": item.name,
+        "category_code": item.category_code,
+        "level": item.level,
+        "description": item.description or "",
+        "contents": item.contents or "",
+        "audience": item.audience or "",
+        "price_ghs": price,
+        "photo_url": item.photo_url or "",
+        "available": bool(item.available),
+    }
+
+
+def business_dict(row: MarketingBusiness) -> dict:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "market": row.market or "",
+        "store_url": row.store_url or "",
+        "tagline": row.tagline or "",
+        "description": row.description or "",
+        "voice": row.voice or "",
+        "audience": row.audience or "",
+        "objectives": row.objectives or "",
+        "restrictions": row.restrictions or "",
+        "social_accounts": row.social_accounts or {},
+    }
+
+
+def idea_dict(row: StrategyIdea) -> dict:
+    return {
+        "id": row.id,
+        "week_id": row.week_id,
+        "package_id": row.package_id,
+        "title": row.title,
+        "objective": row.objective,
+        "audience": row.audience or "",
+        "concept": row.concept or "",
+        "hook": row.hook or "",
+        "storyline": row.storyline or "",
+        "visual_direction": row.visual_direction or "",
+        "caption": row.caption or "",
+        "hashtags": row.hashtags or "",
+        "call_to_action": row.call_to_action or "",
+        "platforms": row.platforms or [],
+        "suggested_day": row.suggested_day or "",
+        "why": row.why or "",
+        "status": row.status,
+        "decision_note": row.decision_note or "",
+    }
+
+
+def version_dict(row: ContentVersion) -> dict:
+    return {
+        "id": row.id,
+        "task_id": row.task_id,
+        "version_no": row.version_no,
+        "video_url": row.video_url or "",
+        "caption": row.caption or "",
+        "source": row.source,
+        "review_status": row.review_status,
+        "review_note": row.review_note or "",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def task_dict(row: ContentTask, versions: list[ContentVersion]) -> dict:
+    return {
+        "id": row.id,
+        "idea_id": row.idea_id,
+        "path": row.path,
+        "assignee": row.assignee or "",
+        "status": row.status,
+        "script": row.script or "",
+        "storyboard": row.storyboard or "",
+        "error": row.error or "",
+        "versions": [version_dict(v) for v in versions],
+    }
+
+
+def job_dict(row: PublishJob, metrics: MetricSnapshot | None) -> dict:
+    return {
+        "id": row.id,
+        "version_id": row.version_id,
+        "platform": row.platform,
+        "status": row.status,
+        "public_url": row.public_url or "",
+        "error": row.error or "",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "metrics": None
+        if metrics is None
+        else {
+            "views": metrics.views,
+            "likes": metrics.likes,
+            "comments": metrics.comments,
+            "shares": metrics.shares,
+            "saves": metrics.saves,
+            "clicks": metrics.clicks,
+            "enquiries": metrics.enquiries,
+        },
+    }
+
+
+def lesson_dict(row: MarketingLesson) -> dict:
+    return {
+        "id": row.id,
+        "body": row.body,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def week_dict(row: StrategyWeek, ideas: list[StrategyIdea]) -> dict:
+    return {
+        "id": row.id,
+        "week_of": row.week_of.isoformat(),
+        "source": row.source,
+        "ideas": [idea_dict(i) for i in ideas],
+    }
+
+
+def owned_business(db: Session, owner_user_id: str) -> MarketingBusiness | None:
+    return (
+        db.query(MarketingBusiness)
+        .filter(MarketingBusiness.owner_user_id == owner_user_id)
+        .one_or_none()
+    )
+
+
+def require_business(db: Session, owner_user_id: str) -> MarketingBusiness:
+    row = owned_business(db, owner_user_id)
+    if row is None:
+        raise LookupError("Marketing workspace is not ready")
+    return row
+
+
+def catalog_for(db: Session, business_id: str) -> list[CatalogItem]:
+    return (
+        db.query(CatalogItem)
+        .filter(CatalogItem.business_id == business_id)
+        .order_by(CatalogItem.created_at.asc())
+        .all()
+    )
+
+
+def latest_week(db: Session, business_id: str) -> StrategyWeek | None:
+    return (
+        db.query(StrategyWeek)
+        .filter(StrategyWeek.business_id == business_id)
+        .order_by(StrategyWeek.week_of.desc())
+        .first()
+    )
+
+
+def ideas_for_week(db: Session, week_id: str) -> list[StrategyIdea]:
+    return (
+        db.query(StrategyIdea)
+        .filter(StrategyIdea.week_id == week_id)
+        .order_by(StrategyIdea.created_at.asc())
+        .all()
+    )
+
+
+def tasks_for(db: Session, business_id: str) -> list[ContentTask]:
+    return (
+        db.query(ContentTask)
+        .filter(ContentTask.business_id == business_id)
+        .order_by(ContentTask.created_at.desc())
+        .all()
+    )
+
+
+def versions_for(db: Session, task_ids: list[str]) -> list[ContentVersion]:
+    if not task_ids:
+        return []
+    return (
+        db.query(ContentVersion)
+        .filter(ContentVersion.task_id.in_(task_ids))
+        .order_by(ContentVersion.version_no.asc())
+        .all()
+    )
+
+
+def jobs_for(db: Session, business_id: str) -> list[PublishJob]:
+    return (
+        db.query(PublishJob)
+        .filter(PublishJob.business_id == business_id)
+        .order_by(PublishJob.created_at.desc())
+        .all()
+    )
+
+
+def latest_metrics(db: Session, job_ids: list[str]) -> dict[str, MetricSnapshot]:
+    if not job_ids:
+        return {}
+    rows = (
+        db.query(MetricSnapshot)
+        .filter(MetricSnapshot.job_id.in_(job_ids))
+        .order_by(MetricSnapshot.pulled_at.desc())
+        .all()
+    )
+    found: dict[str, MetricSnapshot] = {}
+    for row in rows:
+        found.setdefault(row.job_id, row)
+    return found
+
+
+def lessons_for(db: Session, business_id: str, limit: int = 5) -> list[MarketingLesson]:
+    return (
+        db.query(MarketingLesson)
+        .filter(MarketingLesson.business_id == business_id)
+        .order_by(MarketingLesson.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+
+def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
+    from core.marketing.llm import text_provider, video_ready, zernio_ready
+
+    packages = catalog_for(db, business.id)
+    week = latest_week(db, business.id)
+    ideas = ideas_for_week(db, week.id) if week else []
+    tasks = tasks_for(db, business.id)
+    versions = versions_for(db, [t.id for t in tasks])
+    by_task: dict[str, list[ContentVersion]] = {}
+    for version in versions:
+        by_task.setdefault(version.task_id, []).append(version)
+    jobs = jobs_for(db, business.id)
+    metrics = latest_metrics(db, [j.id for j in jobs])
+    lessons = lessons_for(db, business.id)
+    return {
+        "business": business_dict(business),
+        "catalog": [package_dict(p) for p in packages],
+        "week": week_dict(week, ideas) if week else None,
+        "tasks": [task_dict(t, by_task.get(t.id, [])) for t in tasks],
+        "jobs": [job_dict(j, metrics.get(j.id)) for j in jobs],
+        "lessons": [lesson_dict(row) for row in lessons],
+        "keys": {
+            "text": text_provider(),
+            "video": video_ready(),
+            "zernio": zernio_ready(),
+        },
+        "server_today": datetime.now(timezone.utc).date().isoformat(),
+    }
+
+
+def add_idea(db: Session, week: StrategyWeek, payload: dict) -> StrategyIdea:
+    row = StrategyIdea(
+        id=new_id(),
+        week_id=week.id,
+        business_id=week.business_id,
+        package_id=payload.get("package_id"),
+        title=payload["title"],
+        objective=payload.get("objective") or "awareness",
+        audience=payload.get("audience") or "",
+        concept=payload.get("concept") or "",
+        hook=payload.get("hook") or "",
+        storyline=payload.get("storyline") or "",
+        visual_direction=payload.get("visual_direction") or "",
+        caption=payload.get("caption") or "",
+        hashtags=payload.get("hashtags") or "",
+        call_to_action=payload.get("call_to_action") or "",
+        platforms=payload.get("platforms") or [],
+        suggested_day=payload.get("suggested_day") or "",
+        why=payload.get("why") or "",
+        status="proposed",
+        decision_note="",
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(row)
+    return row
+
+
+def find_owned_idea(db: Session, business_id: str, idea_id: str) -> StrategyIdea:
+    row = (
+        db.query(StrategyIdea)
+        .filter(StrategyIdea.id == idea_id, StrategyIdea.business_id == business_id)
+        .one_or_none()
+    )
+    if row is None:
+        raise LookupError("Idea not found")
+    return row
+
+
+def find_owned_task(db: Session, business_id: str, task_id: str) -> ContentTask:
+    row = (
+        db.query(ContentTask)
+        .filter(ContentTask.id == task_id, ContentTask.business_id == business_id)
+        .one_or_none()
+    )
+    if row is None:
+        raise LookupError("Task not found")
+    return row
+
+
+def find_owned_version(db: Session, business_id: str, version_id: str) -> tuple[ContentVersion, ContentTask]:
+    version = db.query(ContentVersion).filter(ContentVersion.id == version_id).one_or_none()
+    if version is None:
+        raise LookupError("Version not found")
+    task = find_owned_task(db, business_id, version.task_id)
+    return version, task
+
+
+def next_version_no(db: Session, task_id: str) -> int:
+    current = (
+        db.query(ContentVersion)
+        .filter(ContentVersion.task_id == task_id)
+        .order_by(ContentVersion.version_no.desc())
+        .first()
+    )
+    return 1 if current is None else current.version_no + 1
+
+
+def week_exists(db: Session, business_id: str, week_of: date) -> StrategyWeek | None:
+    return (
+        db.query(StrategyWeek)
+        .filter(StrategyWeek.business_id == business_id, StrategyWeek.week_of == week_of)
+        .one_or_none()
+    )
