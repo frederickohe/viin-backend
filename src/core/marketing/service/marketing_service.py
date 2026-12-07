@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.marketing.llm import complete, parse_json_array, text_provider, video_ready, zernio_ready
+from core.marketing.service.columns import ensure_flow_columns
 from core.marketing.model.marketing import (
     CatalogItem,
     ContentTask,
@@ -53,6 +54,7 @@ class MarketingService:
         self.db = db
 
     def ensure(self, owner_user_id: str) -> MarketingBusiness:
+        ensure_flow_columns()
         existing = owned_business(self.db, owner_user_id)
         if existing:
             return existing
@@ -104,6 +106,33 @@ class MarketingService:
         for key, value in fields.items():
             if key in allowed and value is not None:
                 setattr(business, key, value)
+        if "flow_mode" in fields and fields["flow_mode"] is not None:
+            mode = str(fields["flow_mode"])
+            if mode not in {"gates", "autonomous"}:
+                raise ValueError("Choose autonomous or human gates")
+            business.flow_mode = mode
+        if "content_source" in fields and fields["content_source"] is not None:
+            source = str(fields["content_source"])
+            if source not in {"ai", "human"}:
+                raise ValueError("Content must come from AI or a person")
+            business.content_source = source
+        if "trigger_weekday" in fields and fields["trigger_weekday"] is not None:
+            weekday = int(fields["trigger_weekday"])
+            if weekday < 0 or weekday > 6:
+                raise ValueError("Pick a day of the week")
+            business.trigger_weekday = weekday
+        if "trigger_hour" in fields and fields["trigger_hour"] is not None:
+            hour = int(fields["trigger_hour"])
+            if hour < 0 or hour > 23:
+                raise ValueError("Pick an hour from 0 to 23")
+            business.trigger_hour = hour
+        if "trigger_minute" in fields and fields["trigger_minute"] is not None:
+            minute = int(fields["trigger_minute"])
+            if minute < 0 or minute > 59:
+                raise ValueError("Pick a minute from 0 to 59")
+            business.trigger_minute = minute
+        if "sms_phone" in fields and fields["sms_phone"] is not None:
+            business.sms_phone = str(fields["sms_phone"]).strip()[:30]
         business.updated_at = datetime.now(timezone.utc)
         self.db.commit()
         return self.workspace(owner_user_id)
@@ -195,10 +224,14 @@ class MarketingService:
         self.db.flush()
         for idea in ideas:
             add_idea(self.db, week, idea)
+        created = True
         try:
             self.db.commit()
         except IntegrityError:
             self.db.rollback()
+            created = False
+        if created:
+            self._after_strategy(owner_user_id)
         return self.workspace(owner_user_id)
 
     def decide_idea(self, owner_user_id: str, idea_id: str, action: str, note: str) -> dict:
@@ -211,6 +244,8 @@ class MarketingService:
         idea.status = "approved" if action == "approve" else "rejected"
         idea.decision_note = (note or "").strip()
         self.db.commit()
+        if action == "approve":
+            self._open_configured_task(owner_user_id, idea.id)
         return self.workspace(owner_user_id)
 
     def open_task(self, owner_user_id: str, idea_id: str, path: str, assignee: str) -> dict:
@@ -263,9 +298,10 @@ class MarketingService:
         if not url.startswith("https://"):
             raise ValueError("The video must be a public https URL")
         idea = find_owned_idea(self.db, business.id, task.idea_id)
+        version_id = new_id()
         self.db.add(
             ContentVersion(
-                id=new_id(),
+                id=version_id,
                 task_id=task.id,
                 version_no=next_version_no(self.db, task.id),
                 video_url=url,
@@ -280,6 +316,7 @@ class MarketingService:
         task.error = ""
         task.updated_at = datetime.now(timezone.utc)
         self.db.commit()
+        self._continue_cut(owner_user_id, version_id)
         return self.workspace(owner_user_id)
 
     def review_version(self, owner_user_id: str, version_id: str, action: str, note: str, caption: str | None) -> dict:
@@ -454,6 +491,103 @@ class MarketingService:
         self.db.commit()
         return self.workspace(owner_user_id)
 
+    def _content_source(self, business: MarketingBusiness) -> str:
+        return business.content_source if business.content_source in {"ai", "human"} else "ai"
+
+    def _autonomous(self, business: MarketingBusiness) -> bool:
+        return (business.flow_mode or "gates") == "autonomous"
+
+    def _open_configured_task(self, owner_user_id: str, idea_id: str) -> None:
+        business = require_business(self.db, owner_user_id)
+        path = self._content_source(business)
+        try:
+            self.open_task(owner_user_id, idea_id, path, "Creator" if path == "human" else "")
+        except ValueError as exc:
+            logger.info("[MARKETING] Production not opened for {}: {}", idea_id, exc)
+            return
+        if path == "human":
+            idea = find_owned_idea(self.db, business.id, idea_id)
+            self._sms_once(
+                business,
+                f"human:{idea.id}",
+                "Viin needs your video for a GiftMo idea. Send the link in the console: https://viin.app/dashboard",
+            )
+
+    def _after_strategy(self, owner_user_id: str) -> None:
+        from core.marketing.service.records import ideas_for_week, latest_week
+
+        business = require_business(self.db, owner_user_id)
+        week = latest_week(self.db, business.id)
+        if week is None:
+            return
+        ideas = [idea for idea in ideas_for_week(self.db, week.id) if idea.status == "proposed"]
+        if not ideas:
+            return
+        if self._autonomous(business):
+            for idea in ideas:
+                self.decide_idea(owner_user_id, idea.id, "approve", "Autonomous")
+            return
+        self._sms_once(
+            business,
+            f"strategy:{week.id}",
+            f"Viin planned {len(ideas)} GiftMo ideas. Approve the strategy before they are made: https://viin.app/dashboard",
+        )
+
+    def _continue_cut(self, owner_user_id: str, version_id: str) -> None:
+        business = require_business(self.db, owner_user_id)
+        version, _task = find_owned_version(self.db, business.id, version_id)
+        if version.review_status != "pending":
+            return
+        if self._autonomous(business):
+            if not str(version.video_url).startswith("https://"):
+                return
+            already = (
+                self.db.query(PublishJob).filter(PublishJob.version_id == version.id).count()
+            )
+            if already:
+                return
+            try:
+                self.review_version(owner_user_id, version.id, "approve", "Autonomous", None)
+                self.publish_version(owner_user_id, version.id, True)
+            except Exception as exc:
+                logger.warning("[MARKETING] Autonomous publish failed: {}", exc)
+                task = find_owned_task(self.db, business.id, version.task_id)
+                task.error = str(exc)[:500]
+                task.updated_at = datetime.now(timezone.utc)
+                self.db.commit()
+            return
+        self._sms_once(
+            business,
+            f"review:{version.id}",
+            "A GiftMo video is ready. Review it before it posts: https://viin.app/dashboard",
+        )
+
+    def _sms_once(self, business: MarketingBusiness, key: str, message: str) -> None:
+        from core.marketing.service.records import notify_phone_for
+        from core.moolre.service.moolreservice import MoolreSMSService
+
+        state = dict(business.notice_state or {})
+        sent = [str(item) for item in (state.get("sent") or [])]
+        if key in sent:
+            return
+        phone = notify_phone_for(self.db, business)
+        if not phone:
+            logger.warning("[MARKETING] Approval SMS skipped, no phone on the account")
+            return
+        try:
+            result = MoolreSMSService().send_sms(phone, message[:160])
+        except Exception as exc:
+            logger.warning("[MARKETING] Approval SMS failed: {}", exc)
+            return
+        if not result.get("success"):
+            logger.warning("[MARKETING] Approval SMS rejected: {}", result.get("error"))
+            return
+        sent.append(key)
+        state["sent"] = sent[-40:]
+        business.notice_state = state
+        business.updated_at = datetime.now(timezone.utc)
+        self.db.commit()
+
     def _ideas(self, business: MarketingBusiness, packages: list[dict], lessons: list[str], week_of: date):
         fallback = deterministic_ideas(packages, today=week_of, lessons=lessons)
         if text_provider() == "none":
@@ -545,6 +679,11 @@ class MarketingService:
                     )
                     task.updated_at = datetime.now(timezone.utc)
                     db.commit()
+                    MarketingService(db)._sms_once(
+                        db.query(MarketingBusiness).filter(MarketingBusiness.owner_user_id == owner_user_id).one(),
+                        f"fail:{task.id}",
+                        "Viin could not make the GiftMo video. Open the console: https://viin.app/dashboard",
+                    )
                     return
                 from core.agent.tools.google_veo.google_veo_service import GoogleVeoService
 
@@ -571,6 +710,15 @@ class MarketingService:
                     task.error = f"Video service returned: {url}"
                 task.updated_at = datetime.now(timezone.utc)
                 db.commit()
+                if task.status == "in_review":
+                    version = (
+                        db.query(ContentVersion)
+                        .filter(ContentVersion.task_id == task.id)
+                        .order_by(ContentVersion.version_no.desc())
+                        .first()
+                    )
+                    if version is not None:
+                        MarketingService(db)._continue_cut(owner_user_id, version.id)
             except Exception as exc:
                 logger.exception("[MARKETING] AI production failed")
                 db.rollback()

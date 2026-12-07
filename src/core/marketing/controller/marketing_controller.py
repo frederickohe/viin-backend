@@ -55,6 +55,12 @@ class BusinessUpdate(BaseModel):
     objectives: Optional[str] = None
     restrictions: Optional[str] = None
     social_accounts: Optional[dict] = None
+    flow_mode: Optional[str] = None
+    content_source: Optional[str] = None
+    trigger_weekday: Optional[int] = None
+    trigger_hour: Optional[int] = None
+    trigger_minute: Optional[int] = None
+    sms_phone: Optional[str] = None
 
 
 class PackageWrite(BaseModel):

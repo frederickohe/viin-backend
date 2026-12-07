@@ -38,7 +38,7 @@ def package_dict(item: CatalogItem) -> dict:
     }
 
 
-def business_dict(row: MarketingBusiness) -> dict:
+def business_dict(row: MarketingBusiness, notify_phone: str = "") -> dict:
     return {
         "id": row.id,
         "name": row.name,
@@ -51,6 +51,13 @@ def business_dict(row: MarketingBusiness) -> dict:
         "objectives": row.objectives or "",
         "restrictions": row.restrictions or "",
         "social_accounts": row.social_accounts or {},
+        "flow_mode": row.flow_mode or "gates",
+        "content_source": row.content_source or "ai",
+        "trigger_weekday": 5 if row.trigger_weekday is None else int(row.trigger_weekday),
+        "trigger_hour": 9 if row.trigger_hour is None else int(row.trigger_hour),
+        "trigger_minute": 0 if row.trigger_minute is None else int(row.trigger_minute),
+        "sms_phone": row.sms_phone or "",
+        "notify_phone": notify_phone or row.sms_phone or "",
     }
 
 
@@ -231,6 +238,18 @@ def latest_metrics(db: Session, job_ids: list[str]) -> dict[str, MetricSnapshot]
     return found
 
 
+def notify_phone_for(db: Session, business: MarketingBusiness) -> str:
+    explicit = (business.sms_phone or "").strip()
+    if explicit:
+        return explicit
+    from core.user.model.User import User
+
+    user = db.query(User).filter(User.id == business.owner_user_id).one_or_none()
+    if user is None:
+        return ""
+    return (user.phone or user.whatsapp_number or "").strip()
+
+
 def lessons_for(db: Session, business_id: str, limit: int = 5) -> list[MarketingLesson]:
     return (
         db.query(MarketingLesson)
@@ -256,7 +275,7 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
     metrics = latest_metrics(db, [j.id for j in jobs])
     lessons = lessons_for(db, business.id)
     return {
-        "business": business_dict(business),
+        "business": business_dict(business, notify_phone_for(db, business)),
         "catalog": [package_dict(p) for p in packages],
         "week": week_dict(week, ideas) if week else None,
         "tasks": [task_dict(t, by_task.get(t.id, [])) for t in tasks],
