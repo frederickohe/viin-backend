@@ -40,7 +40,7 @@ def complete(system: str, user: str, *, max_tokens: int = 1800) -> str | None:
         base = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
         url = f"{base}/chat/completions"
         key = os.environ["GROQ_API_KEY"].strip()
-        model = os.getenv("LLM_MODEL", "llama-3.3-70b-versatile").strip()
+        model = os.getenv("LLM_MODEL", "qwen/qwen3.8-27b").strip()
     else:
         return None
 
