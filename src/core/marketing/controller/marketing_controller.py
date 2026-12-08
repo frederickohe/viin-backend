@@ -208,6 +208,16 @@ def run_strategy(
     return _call(lambda: MarketingService(db).run_strategy(user_id, owner_note=note, replace=replace))
 
 
+@marketing_routes.delete("/ideas/{idea_id}")
+def delete_idea(
+    idea_id: str,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    return _call(lambda: MarketingService(db).delete_idea(user_id, idea_id))
+
+
 @marketing_routes.post("/ideas/{idea_id}/decision")
 def decide_idea(
     idea_id: str,

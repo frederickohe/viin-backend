@@ -278,6 +278,38 @@ class MarketingService:
             self._open_configured_task(owner_user_id, idea.id)
         return self.workspace(owner_user_id)
 
+    def delete_idea(self, owner_user_id: str, idea_id: str) -> dict:
+        business = require_business(self.db, owner_user_id)
+        idea = find_owned_idea(self.db, business.id, idea_id)
+        tasks = (
+            self.db.query(ContentTask)
+            .filter(ContentTask.idea_id == idea.id, ContentTask.business_id == business.id)
+            .all()
+        )
+        task_ids = [task.id for task in tasks]
+        versions = (
+            self.db.query(ContentVersion).filter(ContentVersion.task_id.in_(task_ids)).all()
+            if task_ids
+            else []
+        )
+        version_ids = [version.id for version in versions]
+        jobs = (
+            self.db.query(PublishJob).filter(PublishJob.version_id.in_(version_ids)).all()
+            if version_ids
+            else []
+        )
+        job_ids = [job.id for job in jobs]
+        if job_ids:
+            self.db.query(MetricSnapshot).filter(MetricSnapshot.job_id.in_(job_ids)).delete(synchronize_session=False)
+            self.db.query(PublishJob).filter(PublishJob.id.in_(job_ids)).delete(synchronize_session=False)
+        if version_ids:
+            self.db.query(ContentVersion).filter(ContentVersion.id.in_(version_ids)).delete(synchronize_session=False)
+        if task_ids:
+            self.db.query(ContentTask).filter(ContentTask.id.in_(task_ids)).delete(synchronize_session=False)
+        self.db.delete(idea)
+        self.db.commit()
+        return self.workspace(owner_user_id)
+
     def open_task(self, owner_user_id: str, idea_id: str, path: str, assignee: str) -> dict:
         business = require_business(self.db, owner_user_id)
         idea = find_owned_idea(self.db, business.id, idea_id)
@@ -559,7 +591,7 @@ class MarketingService:
             self._sms_once(
                 business,
                 f"human:{idea.id}",
-                "Viin needs your GiftMo video. Upload it in Tasks, then continue: https://viin.app/dashboard/tasks",
+                f"Viin needs your GiftMo video. Upload it on the strategy: https://viin.app/dashboard/strategies/{idea.id}",
             )
 
     def _after_strategy(self, owner_user_id: str) -> None:
