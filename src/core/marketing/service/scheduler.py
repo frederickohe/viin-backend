@@ -48,8 +48,8 @@ class MarketingScheduler:
         slot = now.strftime("%Y-%m-%dT%H:%M")
         db = SessionLocal()
         try:
-            owners = [
-                row.owner_user_id
+            due = [
+                (row.id, row.owner_user_id)
                 for row in db.query(MarketingBusiness).all()
                 if int(row.trigger_weekday if row.trigger_weekday is not None else 5) == now.weekday()
                 and int(row.trigger_hour if row.trigger_hour is not None else 9) == now.hour
@@ -58,20 +58,22 @@ class MarketingScheduler:
             ]
         finally:
             db.close()
-        for owner in owners:
+        for business_id, owner in due:
             session = SessionLocal()
             try:
-                business = (
-                    session.query(MarketingBusiness)
-                    .filter(MarketingBusiness.owner_user_id == owner)
-                    .one()
-                )
+                from core.marketing.service.records import pinned_business_id
+
+                business = session.query(MarketingBusiness).filter(MarketingBusiness.id == business_id).one()
                 business.last_trigger_key = slot
                 session.commit()
-                MarketingService(session).run_strategy(owner, week_of=now.date())
-                logger.info("[MARKETING] Flow triggered for {} at {}", owner, slot)
+                token = pinned_business_id.set(business_id)
+                try:
+                    MarketingService(session).run_strategy(owner, week_of=now.date())
+                finally:
+                    pinned_business_id.reset(token)
+                logger.info("[MARKETING] Flow triggered for {} at {}", business_id, slot)
             except Exception as exc:
-                logger.warning("[MARKETING] Flow trigger failed for {}: {}", owner, exc)
+                logger.warning("[MARKETING] Flow trigger failed for {}: {}", business_id, exc)
                 session.rollback()
             finally:
                 session.close()

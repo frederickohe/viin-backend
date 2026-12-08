@@ -21,8 +21,8 @@ from core.marketing.model.marketing import (
     MetricSnapshot,
     PublishJob,
 )
-from core.marketing.planner import deterministic_ideas, sanitize_model_ideas
-from core.marketing.seed import GIFTMO_PROFILE, STARTER_PACKAGES
+from core.marketing.planner import deterministic_ideas, deterministic_personal_ideas, sanitize_model_ideas
+from core.marketing.seed import GIFTMO_PROFILE, PERSONAL_PROFILE, STARTER_PACKAGES
 from core.marketing.service.records import (
     add_idea,
     catalog_for,
@@ -81,7 +81,107 @@ class MarketingService:
 
     def workspace(self, owner_user_id: str) -> dict:
         business = self.ensure(owner_user_id)
+        try:
+            from core.marketing.zernio_posts import sync_posts
+
+            sync_posts(self.db, business.id)
+        except Exception as exc:
+            logger.warning("[MARKETING] Post status refresh failed: {}", exc)
         return workspace_payload(self.db, business)
+
+    def open_personal(self, owner_user_id: str) -> dict:
+        self.ensure(owner_user_id)
+        from core.marketing.service.records import businesses_for
+
+        rows = businesses_for(self.db, owner_user_id)
+        personal = next((row for row in rows if (row.kind or "") == "personal"), None)
+        if personal is None:
+            personal = MarketingBusiness(
+                id=new_id(),
+                owner_user_id=owner_user_id,
+                kind="personal",
+                active=False,
+                social_accounts={},
+                content_source="human",
+                created_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
+                **PERSONAL_PROFILE,
+            )
+            self.db.add(personal)
+            self.db.flush()
+            rows.append(personal)
+        for row in rows:
+            row.active = row.id == personal.id
+        self.db.commit()
+        return self.workspace(owner_user_id)
+
+    def activate_agent(self, owner_user_id: str, agent_id: str) -> dict:
+        from core.marketing.service.records import businesses_for
+
+        rows = businesses_for(self.db, owner_user_id)
+        target = next((row for row in rows if row.id == agent_id), None)
+        if target is None:
+            raise LookupError("That flow was not found")
+        for row in rows:
+            row.active = row.id == target.id
+        self.db.commit()
+        return self.workspace(owner_user_id)
+
+    def analytics(self, owner_user_id: str) -> dict:
+        from datetime import datetime as dt
+
+        from core.marketing.zernio_posts import analytics_posts, remember_metrics, sync_posts
+
+        business = require_business(self.db, owner_user_id)
+        sync_posts(self.db, business.id)
+        remote = analytics_posts()
+        jobs = (
+            self.db.query(PublishJob)
+            .filter(PublishJob.business_id == business.id)
+            .order_by(PublishJob.created_at.desc())
+            .all()
+        )
+        by_key = {(job.zernio_post_id, job.platform): job for job in jobs}
+        rows = []
+        seen: set[tuple[str, str]] = set()
+        for item in remote:
+            job = by_key.get((item["post_id"], item["platform"]))
+            if job is not None:
+                remember_metrics(self.db, job, item)
+                seen.add((job.zernio_post_id, job.platform))
+            rows.append(
+                {
+                    "platform": item["platform"],
+                    "status": item["status"] or (job.status if job else ""),
+                    "url": item["url"] or (job.public_url if job else ""),
+                    "views": item["views"],
+                    "likes": item["likes"],
+                    "comments": item["comments"],
+                    "shares": item["shares"],
+                    "published_at": item["published_at"],
+                    "note": job.error if job else "",
+                }
+            )
+        for job in jobs:
+            if (job.zernio_post_id, job.platform) in seen:
+                continue
+            if job.status == "skipped":
+                continue
+            rows.append(
+                {
+                    "platform": job.platform,
+                    "status": job.status,
+                    "url": job.public_url or "",
+                    "views": None,
+                    "likes": None,
+                    "comments": None,
+                    "shares": None,
+                    "published_at": job.created_at.isoformat() if job.created_at else "",
+                    "note": job.error or "",
+                }
+            )
+        self.db.commit()
+        return {"posts": rows, "refreshed_at": dt.now(timezone.utc).isoformat()}
 
     def update_business(self, owner_user_id: str, fields: dict) -> dict:
         business = require_business(self.db, owner_user_id)
@@ -593,7 +693,7 @@ class MarketingService:
             self._sms_once(
                 business,
                 f"human:{idea.id}",
-                f"Viin needs your GiftMo video. Upload it on the strategy: https://viin.app/dashboard/strategies/{idea.id}",
+                f"Viin needs your video. Upload it: https://viin.app/dashboard/strategies/{idea.id}",
             )
 
     def _after_strategy(self, owner_user_id: str) -> None:
@@ -642,7 +742,7 @@ class MarketingService:
         self._sms_once(
             business,
             f"review:{version.id}",
-            "A GiftMo video is ready. Review it before it posts: https://viin.app/dashboard",
+            "A video is ready. Review it before it posts: https://viin.app/dashboard",
         )
 
     def _sms_once(self, business: MarketingBusiness, key: str, message: str) -> None:
@@ -709,6 +809,8 @@ class MarketingService:
         history: str,
         owner_note: str,
     ):
+        if (business.kind or "business") == "personal":
+            return self._personal_ideas(business, lessons, week_of, history, owner_note)
         fallback = deterministic_ideas(packages, today=week_of, lessons=lessons)
         if text_provider() == "none":
             return fallback, "rules"
@@ -782,6 +884,46 @@ class MarketingService:
             return cleaned, text_provider()
         except Exception as exc:
             logger.warning("[MARKETING] Strategy model failed, using catalog rules: {}", exc)
+            return fallback, "rules"
+
+    def _personal_ideas(self, business: MarketingBusiness, lessons: list[str], week_of: date, history: str, owner_note: str):
+        fallback = deterministic_personal_ideas(today=week_of, lessons=lessons)
+        if text_provider() == "none":
+            return fallback, "rules"
+        system = (
+            "You plan a personal tech channel. The owner shoots every video. "
+            "Return only a JSON array of exactly 3 strategies. "
+            "Each one is a video they can film this week, plus the work around it, "
+            "and how the series keeps a viewer coming back. "
+            "Do not invent a product, a sponsor, a price, a gift package, or a view count. "
+            "platforms may only be tiktok, youtube, and instagram. "
+            "Each brief is 220 to 380 words. Each strategy has 4 steps: one content step for the video they film, "
+            "and work steps for the shot list, the edit, and replying to comments. "
+            "prompts: one image thumbnail, one video shot list, one resource for the title and description. "
+            "Each prompt is specific enough to film from. "
+            f"Restrictions: {business.restrictions}"
+        )
+        user = (
+            f"Channel: {business.name}\n"
+            f"Description: {business.description}\n"
+            f"Voice: {business.voice}\n"
+            f"Audience: {business.audience}\n"
+            f"Objectives: {business.objectives}\n"
+            f"Past posts:\n{history}\n"
+            f"Lessons: {lessons or ['None recorded.']}\n"
+            f"Today: {week_of.isoformat()}\n"
+            f"Owner direction to perfect: {owner_note or 'None. Propose the videos yourself.'}\n"
+            "Fields: title, objective, audience, package_id, concept, hook, storyline, visual_direction, "
+            "caption, hashtags, call_to_action, platforms, suggested_day, why, brief, steps, prompts. "
+            "package_id is null. steps use kind content or work. prompts use kind image, video, or resource."
+        )
+        try:
+            text = complete(system, user, max_tokens=6000, timeout=100)
+            parsed = parse_json_array(text or "")
+            cleaned = sanitize_model_ideas(parsed, [], today=week_of, lessons=lessons)
+            return cleaned, text_provider()
+        except Exception as exc:
+            logger.warning("[MARKETING] Personal strategy failed, using a filmed-video plan: {}", exc)
             return fallback, "rules"
 
     def update_step(self, owner_user_id: str, idea_id: str, step_id: str, status: str) -> dict:
@@ -942,9 +1084,9 @@ class MarketingService:
                     task.updated_at = datetime.now(timezone.utc)
                     db.commit()
                     MarketingService(db)._sms_once(
-                        db.query(MarketingBusiness).filter(MarketingBusiness.owner_user_id == owner_user_id).one(),
+                        db.query(MarketingBusiness).filter(MarketingBusiness.id == task.business_id).one(),
                         f"fail:{task.id}",
-                        "Viin could not make the GiftMo video. Open the console: https://viin.app/dashboard",
+                        "Viin could not make the video. Open the console: https://viin.app/dashboard",
                     )
                     return
                 from core.agent.tools.google_veo.google_veo_service import GoogleVeoService

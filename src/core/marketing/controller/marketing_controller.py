@@ -133,6 +133,29 @@ def _call(fn):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@marketing_routes.get("/analytics")
+def get_analytics(authjwt: AuthJWT = Depends(validate_token), db: Session = Depends(get_db)):
+    user_id = current_user_id(authjwt, db)
+    MarketingService(db).ensure(user_id)
+    return _call(lambda: MarketingService(db).analytics(user_id))
+
+
+@marketing_routes.post("/agents/personal")
+def open_personal(authjwt: AuthJWT = Depends(validate_token), db: Session = Depends(get_db)):
+    user_id = current_user_id(authjwt, db)
+    return _call(lambda: MarketingService(db).open_personal(user_id))
+
+
+@marketing_routes.post("/agents/{agent_id}/activate")
+def activate_agent(
+    agent_id: str,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    return _call(lambda: MarketingService(db).activate_agent(user_id, agent_id))
+
+
 @marketing_routes.get("/workspace")
 def get_workspace(authjwt: AuthJWT = Depends(validate_token), db: Session = Depends(get_db)):
     user_id = current_user_id(authjwt, db)

@@ -41,6 +41,13 @@ _STATEMENTS = (
     "UPDATE marketing_businesses SET sms_phone = '' WHERE sms_phone IS NULL",
     "UPDATE marketing_businesses SET last_trigger_key = '' WHERE last_trigger_key IS NULL",
     "UPDATE marketing_businesses SET notice_state = '{}'::json WHERE notice_state IS NULL",
+    "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS kind VARCHAR(20) DEFAULT 'business'",
+    "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true",
+    "UPDATE marketing_businesses SET kind = 'business' WHERE kind IS NULL OR kind = ''",
+    "UPDATE marketing_businesses SET active = true WHERE active IS NULL",
+    "ALTER TABLE marketing_businesses DROP CONSTRAINT IF EXISTS marketing_businesses_owner_user_id_key",
+    "DROP INDEX IF EXISTS marketing_businesses_owner_user_id_key",
+    "CREATE INDEX IF NOT EXISTS ix_marketing_businesses_owner ON marketing_businesses (owner_user_id)",
 )
 
 

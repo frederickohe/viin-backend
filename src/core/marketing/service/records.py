@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from contextvars import ContextVar
 from datetime import date, datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -42,6 +43,7 @@ def business_dict(row: MarketingBusiness, notify_phone: str = "") -> dict:
     return {
         "id": row.id,
         "name": row.name,
+        "kind": row.kind or "business",
         "market": row.market or "",
         "store_url": row.store_url or "",
         "tagline": row.tagline or "",
@@ -159,15 +161,40 @@ def week_dict(row: StrategyWeek, ideas: list[StrategyIdea]) -> dict:
     }
 
 
-def owned_business(db: Session, owner_user_id: str) -> MarketingBusiness | None:
+def businesses_for(db: Session, owner_user_id: str) -> list[MarketingBusiness]:
     return (
         db.query(MarketingBusiness)
         .filter(MarketingBusiness.owner_user_id == owner_user_id)
-        .one_or_none()
+        .order_by(MarketingBusiness.created_at.asc())
+        .all()
     )
 
 
+pinned_business_id: ContextVar[str | None] = ContextVar("pinned_business_id", default=None)
+
+
+def owned_business(db: Session, owner_user_id: str) -> MarketingBusiness | None:
+    rows = businesses_for(db, owner_user_id)
+    if not rows:
+        return None
+    active = next((row for row in rows if row.active), None)
+    if active is not None:
+        return active
+    rows[0].active = True
+    db.commit()
+    return rows[0]
+
+
 def require_business(db: Session, owner_user_id: str) -> MarketingBusiness:
+    pinned = pinned_business_id.get()
+    if pinned:
+        pinned_row = (
+            db.query(MarketingBusiness)
+            .filter(MarketingBusiness.id == pinned, MarketingBusiness.owner_user_id == owner_user_id)
+            .one_or_none()
+        )
+        if pinned_row is not None:
+            return pinned_row
     row = owned_business(db, owner_user_id)
     if row is None:
         raise LookupError("Marketing workspace is not ready")
@@ -406,6 +433,10 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
             "accounts": _account_status(),
         },
         "server_today": datetime.now(timezone.utc).date().isoformat(),
+        "agents": [
+            {"id": row.id, "name": row.name, "kind": row.kind or "business", "active": row.id == business.id}
+            for row in businesses_for(db, business.owner_user_id)
+        ],
     }
 
 

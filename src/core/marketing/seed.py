@@ -30,6 +30,24 @@ GIFTMO_PROFILE = {
     ),
 }
 
+PERSONAL_PROFILE = {
+    "name": "Tech",
+    "market": "People who watch practical tech videos",
+    "store_url": "",
+    "tagline": "",
+    "description": (
+        "A personal tech channel. The owner shoots the videos. "
+        "Each strategy is a topic to film, how to shoot it, and how to post it."
+    ),
+    "voice": "Direct and practical. Talk like someone who filmed the thing and is showing how it works.",
+    "audience": "People learning a tool, a build, or a workflow.",
+    "objectives": "A steady audience that comes back for the next video.",
+    "restrictions": (
+        "The owner films the video. Do not invent a product, a sponsor, a price, or a viewer count. "
+        "Do not pitch gift packages. Do not claim a result that was not recorded."
+    ),
+}
+
 # Contents below are the business examples. They stay unavailable until a person confirms stock.
 STARTER_PACKAGES = [
     {

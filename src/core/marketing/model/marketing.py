@@ -17,7 +17,9 @@ class MarketingBusiness(Base):
     __tablename__ = "marketing_businesses"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    owner_user_id: Mapped[str] = mapped_column(String(20), ForeignKey("users.id"), unique=True, index=True)
+    owner_user_id: Mapped[str] = mapped_column(String(20), ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="business")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
     name: Mapped[str] = mapped_column(String(120), default="GiftMo")
     market: Mapped[str] = mapped_column(Text, default="")
     store_url: Mapped[str] = mapped_column(String(500), default="")

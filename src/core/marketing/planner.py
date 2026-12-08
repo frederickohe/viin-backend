@@ -253,6 +253,83 @@ def deterministic_ideas(
     return ideas[:3]
 
 
+def deterministic_personal_ideas(
+    *,
+    today: date | None = None,
+    lessons: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Three video plans for a person who films their own tech videos."""
+    today = today or date.today()
+    lesson = lessons[0] if lessons else ""
+    lesson_bit = f" Last lesson: {lesson}" if lesson else ""
+    days = ["Monday", "Wednesday", "Friday"]
+    topics = [
+        (
+            "Show one thing you built this week",
+            "Film the result first, then the two steps that made it. Cut anything that is not the point.",
+            "Open on the working result. Then the one decision that made it work. End by naming the next video.",
+        ),
+        (
+            "A tool, shown on your screen",
+            "Record the screen and your voice. One task, start to finish, no tour of every button.",
+            "Start with the problem. Do the task once. Close on what you would do differently next time.",
+        ),
+        (
+            "A mistake worth keeping",
+            "Film the failure and the fix. Do not invent a number of people who hit the same bug.",
+            "Show what broke. Show the fix. Say who this saves time for, without a fake testimonial.",
+        ),
+    ]
+    ideas = []
+    for index, (title, concept, storyline) in enumerate(topics):
+        ideas.append(
+            _idea(
+                title=title,
+                objective="audience",
+                audience="People who want the practical version, not a product pitch",
+                package=None,
+                concept=concept,
+                hook=title,
+                storyline=storyline,
+                caption=f"{title}. Filmed as it happened.",
+                hashtags="#buildinpublic #tech",
+                call_to_action="Follow for the next one",
+                why=f"The owner shoots this. The audience comes back when the next video continues the same thread.{lesson_bit}",
+                day=days[index],
+            )
+        )
+        ideas[-1]["visual_direction"] = (
+            "Use the owner's footage only. Thumbnail is their face or the screen, with a short title. "
+            "No stock gift, no invented product shot."
+        )
+        ideas[-1]["brief"] = (
+            f"{concept}\n\n{storyline}\n\n"
+            "This is a personal tech video. The owner films it. The work before the camera is a one-line topic, "
+            "a shot list of three beats, and a title that says what the viewer will be able to do. "
+            "After it is posted, reply to the first comments and note which question should become the next video. "
+            f"Do not invent a sponsor, a product, or a view count.{lesson_bit}"
+        )
+        ideas[-1]["prompts"] = [
+            {
+                "kind": "image",
+                "title": "Thumbnail",
+                "prompt": f"A thumbnail for “{title}”. The owner's face or a clear screen capture, three or four words, high contrast. No logos that are not in the footage.",
+            },
+            {
+                "kind": "video",
+                "title": "What to film",
+                "prompt": storyline + " The owner holds the camera or records the screen. Keep it under a few minutes. No b-roll of a product they do not use.",
+            },
+            {
+                "kind": "resource",
+                "title": "Title and description",
+                "prompt": f"Write a title and a five-line description for “{title}”. Say what the viewer will see. Do not invent a result, a sponsor, or a number of views.",
+            },
+        ]
+        ideas[-1]["platforms"] = ["tiktok", "youtube", "instagram"]
+    return ideas
+
+
 def _steps(raw: Any) -> list[dict[str, str]]:
     if not isinstance(raw, list):
         return []
