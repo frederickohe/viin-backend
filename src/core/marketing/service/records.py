@@ -52,6 +52,8 @@ def business_dict(row: MarketingBusiness, notify_phone: str = "") -> dict:
         "restrictions": row.restrictions or "",
         "social_accounts": row.social_accounts or {},
         "flow_mode": row.flow_mode or "gates",
+        "gate_generation": True if row.gate_generation is None else bool(row.gate_generation),
+        "gate_posting": True if row.gate_posting is None else bool(row.gate_posting),
         "content_source": row.content_source or "ai",
         "trigger_weekday": 5 if row.trigger_weekday is None else int(row.trigger_weekday),
         "trigger_hour": 9 if row.trigger_hour is None else int(row.trigger_hour),
@@ -79,6 +81,8 @@ def idea_dict(row: StrategyIdea) -> dict:
         "platforms": row.platforms or [],
         "suggested_day": row.suggested_day or "",
         "why": row.why or "",
+        "brief": row.brief or "",
+        "steps": list(row.steps or []),
         "status": row.status,
         "decision_note": row.decision_note or "",
     }
@@ -108,6 +112,7 @@ def task_dict(row: ContentTask, versions: list[ContentVersion]) -> dict:
         "script": row.script or "",
         "storyboard": row.storyboard or "",
         "error": row.error or "",
+        "draft_video_url": row.draft_video_url or "",
         "versions": [version_dict(v) for v in versions],
     }
 
@@ -148,6 +153,7 @@ def week_dict(row: StrategyWeek, ideas: list[StrategyIdea]) -> dict:
         "id": row.id,
         "week_of": row.week_of.isoformat(),
         "source": row.source,
+        "owner_note": row.owner_note or "",
         "ideas": [idea_dict(i) for i in ideas],
     }
 
@@ -290,6 +296,26 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
     }
 
 
+def _stored_steps(raw) -> list[dict]:
+    steps: list[dict] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        steps.append(
+            {
+                "id": str(item.get("id") or new_id()),
+                "kind": "content" if item.get("kind") == "content" else "work",
+                "title": title[:160],
+                "detail": str(item.get("detail") or "")[:1500],
+                "status": "done" if item.get("status") == "done" else "open",
+            }
+        )
+    return steps
+
+
 def add_idea(db: Session, week: StrategyWeek, payload: dict) -> StrategyIdea:
     row = StrategyIdea(
         id=new_id(),
@@ -309,6 +335,8 @@ def add_idea(db: Session, week: StrategyWeek, payload: dict) -> StrategyIdea:
         platforms=payload.get("platforms") or [],
         suggested_day=payload.get("suggested_day") or "",
         why=payload.get("why") or "",
+        brief=payload.get("brief") or "",
+        steps=_stored_steps(payload.get("steps")),
         status="proposed",
         decision_note="",
         created_at=datetime.now(timezone.utc),

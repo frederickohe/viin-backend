@@ -4,7 +4,7 @@ from typing import Optional
 
 from another_fastapi_jwt_auth import AuthJWT
 from another_fastapi_jwt_auth.exceptions import MissingTokenError
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -56,6 +56,8 @@ class BusinessUpdate(BaseModel):
     restrictions: Optional[str] = None
     social_accounts: Optional[dict] = None
     flow_mode: Optional[str] = None
+    gate_generation: Optional[bool] = None
+    gate_posting: Optional[bool] = None
     content_source: Optional[str] = None
     trigger_weekday: Optional[int] = None
     trigger_hour: Optional[int] = None
@@ -184,11 +186,26 @@ def delete_package(
     return _call(lambda: MarketingService(db).delete_package(user_id, package_id))
 
 
+class StrategyRun(BaseModel):
+    owner_note: str = ""
+    replace: bool = False
+
+
+class StepUpdate(BaseModel):
+    status: str
+
+
 @marketing_routes.post("/strategy/run")
-def run_strategy(authjwt: AuthJWT = Depends(validate_token), db: Session = Depends(get_db)):
+def run_strategy(
+    payload: StrategyRun | None = None,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
     user_id = current_user_id(authjwt, db)
     MarketingService(db).ensure(user_id)
-    return _call(lambda: MarketingService(db).run_strategy(user_id))
+    note = payload.owner_note if payload else ""
+    replace = payload.replace if payload else False
+    return _call(lambda: MarketingService(db).run_strategy(user_id, owner_note=note, replace=replace))
 
 
 @marketing_routes.post("/ideas/{idea_id}/decision")
@@ -211,6 +228,47 @@ def open_task(
 ):
     user_id = current_user_id(authjwt, db)
     return _call(lambda: MarketingService(db).open_task(user_id, idea_id, payload.path, payload.assignee))
+
+
+@marketing_routes.post("/ideas/{idea_id}/steps/{step_id}")
+def update_step(
+    idea_id: str,
+    step_id: str,
+    payload: StepUpdate,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    return _call(lambda: MarketingService(db).update_step(user_id, idea_id, step_id, payload.status))
+
+
+@marketing_routes.post("/tasks/{task_id}/video")
+def upload_task_video(
+    task_id: str,
+    file: UploadFile = File(...),
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    return _call(
+        lambda: MarketingService(db).attach_video(
+            user_id,
+            task_id,
+            file.file,
+            file.filename or "video.mp4",
+            file.content_type or "",
+        )
+    )
+
+
+@marketing_routes.post("/tasks/{task_id}/continue")
+def continue_task(
+    task_id: str,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    return _call(lambda: MarketingService(db).continue_task(user_id, task_id))
 
 
 @marketing_routes.post("/tasks/{task_id}/submit")

@@ -63,6 +63,41 @@ def _idea(
         "platforms": ["instagram", "tiktok", "facebook"],
         "suggested_day": day,
         "why": why,
+        "brief": (
+            f"{concept}\n\n"
+            f"Who this is for: {audience}. {why} "
+            "The video is one step, not the strategy. The customer is won by a real package, "
+            "a clear next action, and a follow-up that makes the next order easier. "
+            "Repeat buyers and people sending gifts home are the long game. "
+            "Do not invent a price, a testimonial, or a delivery promise that is not on the business record."
+        ),
+        "steps": [
+            {
+                "kind": "work",
+                "title": "Prepare the offer before any filming",
+                "detail": (
+                    "Confirm the package is in stock, the store link opens, and whoever answers "
+                    "enquiries can name the exact contents and the call to action. "
+                    "If this is a corporate ask, list the companies to contact. Do not quote a bulk price."
+                ),
+                "status": "open",
+            },
+            {
+                "kind": "content",
+                "title": f"Make the video: {title}",
+                "detail": storyline,
+                "status": "open",
+            },
+            {
+                "kind": "work",
+                "title": "Follow up everyone who replies",
+                "detail": (
+                    "Answer comments and WhatsApp the same day. Offer only the named package. "
+                    "Note who asked, and what they need next, so the following week can sell to them again."
+                ),
+                "status": "open",
+            },
+        ],
     }
 
 
@@ -179,6 +214,56 @@ def deterministic_ideas(
     return ideas[:3]
 
 
+def _steps(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    steps: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        kind = "content" if str(item.get("kind") or "").lower() == "content" else "work"
+        status = "done" if str(item.get("status") or "").lower() == "done" else "open"
+        steps.append(
+            {
+                "kind": kind,
+                "title": title[:160],
+                "detail": str(item.get("detail") or "")[:1500],
+                "status": status,
+            }
+        )
+        if len(steps) == 6:
+            break
+    return steps
+
+
+def _ensure_step_kinds(steps: list[dict[str, str]], title: str, item: dict[str, Any]) -> list[dict[str, str]]:
+    if not any(step["kind"] == "content" for step in steps):
+        steps.append(
+            {
+                "kind": "content",
+                "title": f"Make the video: {title[:120]}",
+                "detail": str(item.get("storyline") or item.get("concept") or "")[:1500],
+                "status": "open",
+            }
+        )
+    if not any(step["kind"] == "work" for step in steps):
+        steps.append(
+            {
+                "kind": "work",
+                "title": "Follow up the people who reply",
+                "detail": (
+                    "Answer the same day. Offer only the package named in this strategy. "
+                    "Note who asked, so the next week can sell to them again."
+                ),
+                "status": "open",
+            }
+        )
+    return steps[:6]
+
+
 def sanitize_model_ideas(
     raw: list[dict[str, Any]],
     packages: list[dict[str, Any]],
@@ -202,26 +287,38 @@ def sanitize_model_ideas(
         platforms = item.get("platforms") or ["instagram", "tiktok", "facebook"]
         if not isinstance(platforms, list):
             platforms = ["instagram", "tiktok", "facebook"]
+        brief = str(item.get("brief") or "").strip()
+        if not brief:
+            parts = [
+                item.get("thesis"),
+                item.get("insight"),
+                item.get("offer"),
+                item.get("concept"),
+                item.get("why"),
+            ]
+            brief = "\n\n".join(str(part).strip() for part in parts if str(part or "").strip())
         kept.append(
             {
                 "title": title[:160],
-                "objective": str(item.get("objective") or "awareness")[:40],
-                "audience": str(item.get("audience") or "")[:300],
+                "objective": str(item.get("objective") or "awareness")[:80],
+                "audience": str(item.get("audience") or "")[:500],
                 "package_id": package["id"] if package else None,
                 "package_name": package["name"] if package else None,
-                "concept": str(item.get("concept") or "")[:800],
-                "hook": str(item.get("hook") or "")[:300],
-                "storyline": str(item.get("storyline") or "")[:1200],
+                "concept": str(item.get("concept") or "")[:1200],
+                "hook": str(item.get("hook") or "")[:400],
+                "storyline": str(item.get("storyline") or "")[:2000],
                 "visual_direction": str(
                     item.get("visual_direction")
                     or "Use only GiftMo catalog photos and the logo."
-                )[:800],
+                )[:1200],
                 "caption": str(item.get("caption") or "")[:2000],
                 "hashtags": str(item.get("hashtags") or "#GiftMo")[:300],
                 "call_to_action": str(item.get("call_to_action") or "Visit GiftMo")[:200],
                 "platforms": [str(p)[:40] for p in platforms][:5],
                 "suggested_day": str(item.get("suggested_day") or "Monday")[:20],
-                "why": str(item.get("why") or "")[:500],
+                "why": str(item.get("why") or "")[:1500],
+                "brief": brief[:6000],
+                "steps": _ensure_step_kinds(_steps(item.get("steps")), title, item),
             }
         )
         if len(kept) == 3:

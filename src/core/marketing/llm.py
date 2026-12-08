@@ -30,7 +30,7 @@ def zernio_ready() -> bool:
     return bool(os.getenv("ZERNIO_API_KEY", "").strip())
 
 
-def complete(system: str, user: str, *, max_tokens: int = 1800) -> str | None:
+def complete(system: str, user: str, *, max_tokens: int = 1800, timeout: float = 60) -> str | None:
     provider = text_provider()
     if provider == "openrouter":
         url = "https://openrouter.ai/api/v1/chat/completions"
@@ -56,7 +56,7 @@ def complete(system: str, user: str, *, max_tokens: int = 1800) -> str | None:
                 {"role": "user", "content": user},
             ],
         },
-        timeout=60,
+        timeout=timeout,
     )
     response.raise_for_status()
     data = response.json()

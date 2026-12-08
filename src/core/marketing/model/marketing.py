@@ -29,6 +29,8 @@ class MarketingBusiness(Base):
     restrictions: Mapped[str] = mapped_column(Text, default="")
     social_accounts: Mapped[dict] = mapped_column(JSON, default=dict)
     flow_mode: Mapped[str] = mapped_column(String(20), default="gates")
+    gate_generation: Mapped[bool] = mapped_column(Boolean, default=True)
+    gate_posting: Mapped[bool] = mapped_column(Boolean, default=True)
     content_source: Mapped[str] = mapped_column(String(20), default="ai")
     trigger_weekday: Mapped[int] = mapped_column(Integer, default=5)
     trigger_hour: Mapped[int] = mapped_column(Integer, default=9)
@@ -66,6 +68,7 @@ class StrategyWeek(Base):
     business_id: Mapped[str] = mapped_column(String(36), ForeignKey("marketing_businesses.id"), index=True)
     week_of: Mapped[date] = mapped_column(Date, index=True)
     source: Mapped[str] = mapped_column(String(40), default="rules")
+    owner_note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
@@ -89,6 +92,8 @@ class StrategyIdea(Base):
     platforms: Mapped[list] = mapped_column(JSON, default=list)
     suggested_day: Mapped[str] = mapped_column(String(20), default="")
     why: Mapped[str] = mapped_column(Text, default="")
+    brief: Mapped[str] = mapped_column(Text, default="")
+    steps: Mapped[list] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(30), default="proposed")
     decision_note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -106,6 +111,7 @@ class ContentTask(Base):
     script: Mapped[str] = mapped_column(Text, default="")
     storyboard: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
+    draft_video_url: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
@@ -116,7 +122,7 @@ class ContentVersion(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     task_id: Mapped[str] = mapped_column(String(36), ForeignKey("marketing_content_tasks.id"), index=True)
     version_no: Mapped[int] = mapped_column(Integer, default=1)
-    video_url: Mapped[str] = mapped_column(String(800), default="")
+    video_url: Mapped[str] = mapped_column(Text, default="")
     caption: Mapped[str] = mapped_column(Text, default="")
     source: Mapped[str] = mapped_column(String(20), default="human")
     review_status: Mapped[str] = mapped_column(String(30), default="pending")

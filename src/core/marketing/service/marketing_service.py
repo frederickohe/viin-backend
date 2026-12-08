@@ -106,11 +106,25 @@ class MarketingService:
         for key, value in fields.items():
             if key in allowed and value is not None:
                 setattr(business, key, value)
-        if "flow_mode" in fields and fields["flow_mode"] is not None:
+        if "gate_generation" in fields and fields["gate_generation"] is not None:
+            business.gate_generation = bool(fields["gate_generation"])
+        if "gate_posting" in fields and fields["gate_posting"] is not None:
+            business.gate_posting = bool(fields["gate_posting"])
+        if "gate_generation" in fields or "gate_posting" in fields:
+            both_off = not business.gate_generation and not business.gate_posting
+            business.flow_mode = "autonomous" if both_off else "gates"
+        elif "flow_mode" in fields and fields["flow_mode"] is not None:
             mode = str(fields["flow_mode"])
-            if mode not in {"gates", "autonomous"}:
+            if mode == "autonomous":
+                business.flow_mode = "autonomous"
+                business.gate_generation = False
+                business.gate_posting = False
+            elif mode == "gates":
+                business.flow_mode = "gates"
+                business.gate_generation = True
+                business.gate_posting = True
+            else:
                 raise ValueError("Choose autonomous or human gates")
-            business.flow_mode = mode
         if "content_source" in fields and fields["content_source"] is not None:
             source = str(fields["content_source"])
             if source not in {"ai", "human"}:
@@ -200,28 +214,44 @@ class MarketingService:
         self.db.commit()
         return self.workspace(owner_user_id)
 
-    def run_strategy(self, owner_user_id: str, *, week_of: date | None = None) -> dict:
+    def run_strategy(
+        self,
+        owner_user_id: str,
+        *,
+        week_of: date | None = None,
+        owner_note: str = "",
+        replace: bool = False,
+    ) -> dict:
         business = require_business(self.db, owner_user_id)
         week_of = week_of or datetime.now(timezone.utc).date()
+        note = (owner_note or "").strip()[:4000]
         existing = week_exists(self.db, business.id, week_of)
-        if existing:
+        if existing and not note and not replace:
             return self.workspace(owner_user_id)
 
         packages = [package_dict(p) for p in catalog_for(self.db, business.id)]
-        lesson_rows = lessons_for(self.db, business.id, limit=3)
+        lesson_rows = lessons_for(self.db, business.id, limit=8)
         lessons = [row.body for row in lesson_rows]
-        ideas, source = self._ideas(business, packages, lessons, week_of)
+        history = self._post_history(business.id)
+        ideas, source = self._ideas(business, packages, lessons, week_of, history, note)
         from core.marketing.model.marketing import StrategyWeek
 
-        week = StrategyWeek(
-            id=new_id(),
-            business_id=business.id,
-            week_of=week_of,
-            source=source,
-            created_at=datetime.now(timezone.utc),
-        )
-        self.db.add(week)
-        self.db.flush()
+        if existing:
+            self._drop_proposed(business.id, existing.id)
+            week = existing
+            week.source = source
+            week.owner_note = note
+        else:
+            week = StrategyWeek(
+                id=new_id(),
+                business_id=business.id,
+                week_of=week_of,
+                source=source,
+                owner_note=note,
+                created_at=datetime.now(timezone.utc),
+            )
+            self.db.add(week)
+            self.db.flush()
         for idea in ideas:
             add_idea(self.db, week, idea)
         created = True
@@ -494,8 +524,27 @@ class MarketingService:
     def _content_source(self, business: MarketingBusiness) -> str:
         return business.content_source if business.content_source in {"ai", "human"} else "ai"
 
-    def _autonomous(self, business: MarketingBusiness) -> bool:
-        return (business.flow_mode or "gates") == "autonomous"
+    def _gate_generation(self, business: MarketingBusiness) -> bool:
+        if business.gate_generation is None:
+            return (business.flow_mode or "gates") != "autonomous"
+        return bool(business.gate_generation)
+
+    def _gate_posting(self, business: MarketingBusiness) -> bool:
+        if business.gate_posting is None:
+            return (business.flow_mode or "gates") != "autonomous"
+        return bool(business.gate_posting)
+
+    def _drop_proposed(self, business_id: str, week_id: str) -> None:
+        from core.marketing.service.records import ideas_for_week
+
+        tasked = {
+            row.idea_id
+            for row in self.db.query(ContentTask).filter(ContentTask.business_id == business_id).all()
+        }
+        for idea in ideas_for_week(self.db, week_id):
+            if idea.status == "proposed" and idea.id not in tasked:
+                self.db.delete(idea)
+        self.db.flush()
 
     def _open_configured_task(self, owner_user_id: str, idea_id: str) -> None:
         business = require_business(self.db, owner_user_id)
@@ -510,7 +559,7 @@ class MarketingService:
             self._sms_once(
                 business,
                 f"human:{idea.id}",
-                "Viin needs your video for a GiftMo idea. Send the link in the console: https://viin.app/dashboard",
+                "Viin needs your GiftMo video. Upload it in Tasks, then continue: https://viin.app/dashboard/tasks",
             )
 
     def _after_strategy(self, owner_user_id: str) -> None:
@@ -523,14 +572,14 @@ class MarketingService:
         ideas = [idea for idea in ideas_for_week(self.db, week.id) if idea.status == "proposed"]
         if not ideas:
             return
-        if self._autonomous(business):
+        if not self._gate_generation(business):
             for idea in ideas:
-                self.decide_idea(owner_user_id, idea.id, "approve", "Autonomous")
+                self.decide_idea(owner_user_id, idea.id, "approve", "Generation gate is off")
             return
         self._sms_once(
             business,
-            f"strategy:{week.id}",
-            f"Viin planned {len(ideas)} GiftMo ideas. Approve the strategy before they are made: https://viin.app/dashboard",
+            f"strategy:{week.id}:{ideas[0].id}",
+            f"Viin planned {len(ideas)} strategies. Approve before they are made: https://viin.app/dashboard",
         )
 
     def _continue_cut(self, owner_user_id: str, version_id: str) -> None:
@@ -538,7 +587,7 @@ class MarketingService:
         version, _task = find_owned_version(self.db, business.id, version_id)
         if version.review_status != "pending":
             return
-        if self._autonomous(business):
+        if not self._gate_posting(business):
             if not str(version.video_url).startswith("https://"):
                 return
             already = (
@@ -547,7 +596,7 @@ class MarketingService:
             if already:
                 return
             try:
-                self.review_version(owner_user_id, version.id, "approve", "Autonomous", None)
+                self.review_version(owner_user_id, version.id, "approve", "Posting gate is off", None)
                 self.publish_version(owner_user_id, version.id, True)
             except Exception as exc:
                 logger.warning("[MARKETING] Autonomous publish failed: {}", exc)
@@ -588,7 +637,44 @@ class MarketingService:
         business.updated_at = datetime.now(timezone.utc)
         self.db.commit()
 
-    def _ideas(self, business: MarketingBusiness, packages: list[dict], lessons: list[str], week_of: date):
+    def _post_history(self, business_id: str) -> str:
+        from core.marketing.service.records import jobs_for, latest_metrics
+
+        jobs = jobs_for(self.db, business_id)[:12]
+        if not jobs:
+            return "No posts have been published yet. Do not invent results."
+        metrics = latest_metrics(self.db, [job.id for job in jobs])
+        versions = {
+            row.id: row
+            for row in self.db.query(ContentVersion).filter(ContentVersion.id.in_([job.version_id for job in jobs])).all()
+        }
+        lines = []
+        for job in jobs:
+            version = versions.get(job.version_id)
+            snap = metrics.get(job.id)
+            caption = (version.caption if version else "")[:180]
+            if snap is None:
+                numbers = "no metrics recorded"
+            else:
+                numbers = (
+                    f"views={snap.views} likes={snap.likes} comments={snap.comments} "
+                    f"saves={snap.saves} clicks={snap.clicks} enquiries={snap.enquiries}"
+                )
+            lines.append(
+                f"{job.platform} {job.status}: {numbers}. Caption: {caption or '(none)'}."
+                + (f" Error: {job.error[:120]}" if job.error else "")
+            )
+        return "\n".join(lines)
+
+    def _ideas(
+        self,
+        business: MarketingBusiness,
+        packages: list[dict],
+        lessons: list[str],
+        week_of: date,
+        history: str,
+        owner_note: str,
+    ):
         fallback = deterministic_ideas(packages, today=week_of, lessons=lessons)
         if text_provider() == "none":
             return fallback, "rules"
@@ -596,38 +682,166 @@ class MarketingService:
             {
                 "id": p["id"],
                 "name": p["name"],
+                "level": p["level"],
                 "category_code": p["category_code"],
                 "contents": p["contents"],
+                "audience": p["audience"],
+                "description": p["description"],
                 "price_ghs": p["price_ghs"],
             }
             for p in packages
             if p["available"]
         ]
+        unavailable = [p["name"] for p in packages if not p["available"]]
         system = (
-            "You are Viin's marketing manager for GiftMo, a gift shop in Ghana. "
-            "Return only a JSON array of exactly 3 ideas. "
-            "Use package_id only from the in-stock list. Use null when the idea is not about a package. "
-            "Never invent a product, price, testimonial, or delivery promise. "
+            "You are the marketing manager for this gift business. "
+            "Return only a JSON array of exactly 3 strategies. "
+            "Each strategy must be specific enough that a person can carry it out this week "
+            "and still be building a customer who orders again. "
+            "Read the business, the in-stock catalog, the past posts, and the lessons. "
+            "Repeat what earned enquiries. Stop what did not. If a number is missing, say so. "
+            "Use package_id only from the in-stock list. Use null when the strategy is not about one package. "
+            "Never invent a product, a price, a testimonial, a delivery time, or a package that is not in stock. "
+            "Prices are Ghana cedis and only when a price is given. "
+            "Each item needs a brief of 180 to 320 words: who the customer is, why they buy, "
+            "which real offer you will use, what happens this week, and how this becomes a repeat buyer or a referral. "
+            "Each item needs 3 to 5 steps. "
+            "At least one step has kind content: the video or post itself. "
+            "At least one step has kind work: something other than making or posting the video, "
+            "such as a WhatsApp follow-up, a corporate enquiry list, a diaspora note, a partner shop, "
+            "or a reply script. "
+            "If the owner wrote a direction, keep their intent, make it specific, and add the steps they missed. "
+            "Do not replace their direction with an unrelated idea. "
             f"Restrictions: {business.restrictions}"
         )
         user = (
-            f"Business: {business.name}. {business.description}\n"
-            f"Voice: {business.voice}\nAudience: {business.audience}\n"
+            f"Business: {business.name}\n"
+            f"Market: {business.market}\n"
+            f"Store: {business.store_url}\n"
+            f"Tagline: {business.tagline}\n"
+            f"Description: {business.description}\n"
+            f"Voice: {business.voice}\n"
+            f"Audience: {business.audience}\n"
             f"Objectives: {business.objectives}\n"
             f"In-stock packages: {available}\n"
-            f"Recent lessons: {lessons}\n"
+            f"Not in stock, do not pitch: {unavailable}\n"
+            f"Past posts:\n{history}\n"
+            f"Lessons: {lessons or ['None recorded.']}\n"
             f"Today: {week_of.isoformat()}\n"
-            "Fields: title, objective, audience, package_id, concept, hook, storyline, "
-            "visual_direction, caption, hashtags, call_to_action, platforms, suggested_day, why."
+            f"Owner direction to perfect: {owner_note or 'None. Propose the strategy yourself.'}\n"
+            "Fields for each strategy: title, objective, audience, package_id, concept, hook, storyline, "
+            "visual_direction, caption, hashtags, call_to_action, platforms, suggested_day, why, brief, steps. "
+            "concept is one sentence. why is why this creates customers over time. "
+            "steps is an array of objects with kind (content or work), title, and detail."
         )
         try:
-            text = complete(system, user)
+            text = complete(system, user, max_tokens=4000, timeout=90)
             parsed = parse_json_array(text or "")
             cleaned = sanitize_model_ideas(parsed, packages, today=week_of, lessons=lessons)
             return cleaned, text_provider()
         except Exception as exc:
             logger.warning("[MARKETING] Strategy model failed, using catalog rules: {}", exc)
             return fallback, "rules"
+
+    def update_step(self, owner_user_id: str, idea_id: str, step_id: str, status: str) -> dict:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        business = require_business(self.db, owner_user_id)
+        idea = find_owned_idea(self.db, business.id, idea_id)
+        if status not in {"open", "done"}:
+            raise ValueError("Mark the step open or done")
+        steps = [dict(step) for step in (idea.steps or [])]
+        found = False
+        for step in steps:
+            if str(step.get("id")) == step_id:
+                step["status"] = status
+                found = True
+        if not found:
+            raise LookupError("Step not found")
+        idea.steps = steps
+        flag_modified(idea, "steps")
+        self.db.commit()
+        return self.workspace(owner_user_id)
+
+    def attach_video(self, owner_user_id: str, task_id: str, file_obj, file_name: str, content_type: str) -> dict:
+        from core.cloudstorage.service.storageservice import StorageFolder, StorageService
+
+        business = require_business(self.db, owner_user_id)
+        task = find_owned_task(self.db, business.id, task_id)
+        allowed = {"video/mp4", "video/quicktime", "video/webm"}
+        kind = (content_type or "").split(";")[0].strip().lower()
+        name = (file_name or "").lower()
+        if kind not in allowed:
+            if name.endswith(".mp4"):
+                kind = "video/mp4"
+            elif name.endswith(".mov"):
+                kind = "video/quicktime"
+            elif name.endswith(".webm"):
+                kind = "video/webm"
+            else:
+                raise ValueError("Upload an mp4, mov, or webm video")
+        safe = "".join(ch for ch in file_name if ch.isalnum() or ch in ".-")[:80] or "video.mp4"
+        try:
+            url = StorageService().upload_file(
+                file_obj,
+                f"{task.id}-{safe}",
+                kind,
+                timeout_seconds=100,
+                folder=StorageFolder.generated_videos,
+            )
+        except Exception as exc:
+            logger.warning("[MARKETING] Video upload failed: {}", exc)
+            raise ValueError("The video could not be stored. Try again.") from exc
+        if not str(url).startswith("https://"):
+            raise ValueError("Stored video did not return a public link")
+        task.draft_video_url = str(url)
+        task.error = ""
+        task.updated_at = datetime.now(timezone.utc)
+        self.db.commit()
+        return self.workspace(owner_user_id)
+
+    def continue_task(self, owner_user_id: str, task_id: str) -> dict:
+        business = require_business(self.db, owner_user_id)
+        task = find_owned_task(self.db, business.id, task_id)
+        latest = (
+            self.db.query(ContentVersion)
+            .filter(ContentVersion.task_id == task.id)
+            .order_by(ContentVersion.version_no.desc())
+            .first()
+        )
+        if latest and latest.review_status == "approved" and str(latest.video_url).startswith("https://"):
+            already = self.db.query(PublishJob).filter(PublishJob.version_id == latest.id).count()
+            if already:
+                return self.workspace(owner_user_id)
+            self.publish_version(owner_user_id, latest.id, True)
+            return self.workspace(owner_user_id)
+        if latest and latest.review_status == "pending" and str(latest.video_url).startswith("https://"):
+            version_id = latest.id
+        else:
+            url = (task.draft_video_url or "").strip()
+            if not url.startswith("https://"):
+                raise ValueError("Upload a video before continuing")
+            idea = find_owned_idea(self.db, business.id, task.idea_id)
+            version_id = new_id()
+            self.db.add(
+                ContentVersion(
+                    id=version_id,
+                    task_id=task.id,
+                    version_no=next_version_no(self.db, task.id),
+                    video_url=url,
+                    caption=(idea.caption or "").strip(),
+                    source="human" if task.path == "human" else "ai",
+                    review_status="pending",
+                    review_note="",
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+            task.status = "in_review"
+            task.updated_at = datetime.now(timezone.utc)
+            self.db.commit()
+        self.review_version(owner_user_id, version_id, "approve", "Continued from Tasks", None)
+        self.publish_version(owner_user_id, version_id, True)
+        return self.workspace(owner_user_id)
 
     def _start_ai(
         self,
