@@ -703,14 +703,19 @@ class MarketingService:
             "Use package_id only from the in-stock list. Use null when the strategy is not about one package. "
             "Never invent a product, a price, a testimonial, a delivery time, or a package that is not in stock. "
             "Prices are Ghana cedis and only when a price is given. "
-            "Each item needs a brief of 180 to 320 words: who the customer is, why they buy, "
-            "which real offer you will use, what happens this week, and how this becomes a repeat buyer or a referral. "
-            "Each item needs 3 to 5 steps. "
+            "Each item needs a brief of 280 to 450 words: who the customer is, why they buy, "
+            "which real offer you will use, the work this week that is not a post, the assets to make, "
+            "and how this becomes a repeat buyer or a referral over the next month. "
+            "Each item needs 4 to 6 steps. "
             "At least one step has kind content: the video or post itself. "
             "At least one step has kind work: something other than making or posting the video, "
             "such as a WhatsApp follow-up, a corporate enquiry list, a diaspora note, a partner shop, "
             "or a reply script. "
-            "If the owner wrote a direction, keep their intent, make it specific, and add the steps they missed. "
+            "Each item needs a prompts array with one image prompt, one video prompt, and one resource prompt. "
+            "A resource is anything else the work needs: a caption pack, a reply script, a still list, or a partner note. "
+            "Each prompt is 120 to 220 words and can be handed to a person or a generator on its own. "
+            "Name the subject, the setting, what must be visible, what must not be invented, the tone, and the line of copy. "
+            "If the owner wrote a direction, keep their intent, make it specific, and add the steps and prompts they missed. "
             "Do not replace their direction with an unrelated idea. "
             f"Restrictions: {business.restrictions}"
         )
@@ -730,12 +735,13 @@ class MarketingService:
             f"Today: {week_of.isoformat()}\n"
             f"Owner direction to perfect: {owner_note or 'None. Propose the strategy yourself.'}\n"
             "Fields for each strategy: title, objective, audience, package_id, concept, hook, storyline, "
-            "visual_direction, caption, hashtags, call_to_action, platforms, suggested_day, why, brief, steps. "
+            "visual_direction, caption, hashtags, call_to_action, platforms, suggested_day, why, brief, steps, prompts. "
             "concept is one sentence. why is why this creates customers over time. "
-            "steps is an array of objects with kind (content or work), title, and detail."
+            "steps is an array of objects with kind (content or work), title, and detail. "
+            "prompts is an array of objects with kind (image, video, or resource), title, and prompt."
         )
         try:
-            text = complete(system, user, max_tokens=4000, timeout=90)
+            text = complete(system, user, max_tokens=6000, timeout=100)
             parsed = parse_json_array(text or "")
             cleaned = sanitize_model_ideas(parsed, packages, today=week_of, lessons=lessons)
             return cleaned, text_provider()

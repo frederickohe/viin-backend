@@ -29,6 +29,41 @@ def occasions_within(today: date, days: int = 14) -> list[dict[str, str]]:
     return found
 
 
+def _fallback_prompts(title: str, package_name: str, storyline: str, caption: str, call_to_action: str) -> list[dict[str, str]]:
+    named = package_name or "the GiftMo package that is actually in stock"
+    return [
+        {
+            "kind": "image",
+            "title": f"Still of {title}",
+            "prompt": (
+                f"A single photograph of {named}, packed as GiftMo packs it. "
+                "Show the real contents and the logo. Warm daylight, a table in a Ghanaian home, "
+                "the box open enough to see what is inside. No extra products, no invented price, "
+                f"no testimonial text. Leave space for the line: {caption}"
+            ),
+        },
+        {
+            "kind": "video",
+            "title": f"Video of {title}",
+            "prompt": (
+                f"{storyline} Open on the person who is choosing the gift, then the real package, "
+                "then the hand-off or the unboxing. End on the store and this call to action: "
+                f"{call_to_action}. Use only catalog items. Do not show a price or a delivery time "
+                "that is not written on the business record. Tone: warm, specific, unhurried."
+            ),
+        },
+        {
+            "kind": "resource",
+            "title": "Reply and caption pack",
+            "prompt": (
+                f"Write the post caption and three short replies for comments and WhatsApp. Caption: {caption} "
+                f"The replies offer only {named}, repeat the call to action ({call_to_action}), "
+                "and ask what the buyer needs next. Do not invent a bulk price or a delivery promise."
+            ),
+        },
+    ]
+
+
 def _idea(
     *,
     title: str,
@@ -69,8 +104,12 @@ def _idea(
             "The video is one step, not the strategy. The customer is won by a real package, "
             "a clear next action, and a follow-up that makes the next order easier. "
             "Repeat buyers and people sending gifts home are the long game. "
-            "Do not invent a price, a testimonial, or a delivery promise that is not on the business record."
+            "Do not invent a price, a testimonial, or a delivery promise that is not on the business record.\n\n"
+            "This week, prepare the offer, make the assets from the prompts below, publish one video, "
+            "and answer every reply the same day. The following week, go back to the people who asked "
+            "and offer the next occasion, still using only a package that is in stock."
         ),
+        "prompts": _fallback_prompts(title, package.get("name") if package else "", storyline, caption, call_to_action),
         "steps": [
             {
                 "kind": "work",
@@ -264,6 +303,36 @@ def _ensure_step_kinds(steps: list[dict[str, str]], title: str, item: dict[str, 
     return steps[:6]
 
 
+def _prompts(raw: Any, title: str, item: dict[str, Any]) -> list[dict[str, str]]:
+    prompts: list[dict[str, str]] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            kind = str(entry.get("kind") or "resource").lower()
+            if kind not in {"image", "video", "resource"}:
+                kind = "resource"
+            text = str(entry.get("prompt") or entry.get("detail") or "").strip()
+            label = str(entry.get("title") or "").strip()
+            if not text:
+                continue
+            prompts.append({"kind": kind, "title": (label or kind.title())[:160], "prompt": text[:3000]})
+            if len(prompts) == 6:
+                break
+    have = {prompt["kind"] for prompt in prompts}
+    for fallback in _fallback_prompts(
+        title,
+        str(item.get("package_name") or ""),
+        str(item.get("storyline") or item.get("concept") or ""),
+        str(item.get("caption") or ""),
+        str(item.get("call_to_action") or "Visit GiftMo"),
+    ):
+        if fallback["kind"] not in have:
+            prompts.append(fallback)
+            have.add(fallback["kind"])
+    return prompts[:6]
+
+
 def sanitize_model_ideas(
     raw: list[dict[str, Any]],
     packages: list[dict[str, Any]],
@@ -317,8 +386,9 @@ def sanitize_model_ideas(
                 "platforms": [str(p)[:40] for p in platforms][:5],
                 "suggested_day": str(item.get("suggested_day") or "Monday")[:20],
                 "why": str(item.get("why") or "")[:1500],
-                "brief": brief[:6000],
+                "brief": brief[:8000],
                 "steps": _ensure_step_kinds(_steps(item.get("steps")), title, item),
+                "prompts": _prompts(item.get("prompts"), title, item),
             }
         )
         if len(kept) == 3:

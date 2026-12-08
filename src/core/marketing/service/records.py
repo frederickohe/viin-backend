@@ -83,6 +83,7 @@ def idea_dict(row: StrategyIdea) -> dict:
         "why": row.why or "",
         "brief": row.brief or "",
         "steps": list(row.steps or []),
+        "prompts": list(row.prompts or []),
         "status": row.status,
         "decision_note": row.decision_note or "",
     }
@@ -191,6 +192,15 @@ def latest_week(db: Session, business_id: str) -> StrategyWeek | None:
     )
 
 
+def ideas_for_business(db: Session, business_id: str) -> list[StrategyIdea]:
+    return (
+        db.query(StrategyIdea)
+        .filter(StrategyIdea.business_id == business_id)
+        .order_by(StrategyIdea.created_at.desc())
+        .all()
+    )
+
+
 def ideas_for_week(db: Session, week_id: str) -> list[StrategyIdea]:
     return (
         db.query(StrategyIdea)
@@ -266,6 +276,93 @@ def lessons_for(db: Session, business_id: str, limit: int = 5) -> list[Marketing
     )
 
 
+def strategy_records(
+    db: Session,
+    business_id: str,
+    tasks: list[ContentTask],
+    versions_by_task: dict[str, list[ContentVersion]],
+    jobs: list[PublishJob],
+) -> list[dict]:
+    ideas = ideas_for_business(db, business_id)
+    weeks = {
+        row.id: row
+        for row in db.query(StrategyWeek).filter(StrategyWeek.business_id == business_id).all()
+    }
+    tasks_by_idea: dict[str, list[ContentTask]] = {}
+    for task in tasks:
+        tasks_by_idea.setdefault(task.idea_id, []).append(task)
+    jobs_by_version: dict[str, list[PublishJob]] = {}
+    for job in jobs:
+        jobs_by_version.setdefault(job.version_id, []).append(job)
+    records = []
+    for idea in ideas:
+        payload = idea_dict(idea)
+        week = weeks.get(idea.week_id)
+        payload["week_of"] = week.week_of.isoformat() if week else ""
+        payload["submissions"] = _submissions(
+            tasks_by_idea.get(idea.id, []),
+            versions_by_task,
+            jobs_by_version,
+        )
+        records.append(payload)
+    return records
+
+
+def _submissions(
+    tasks: list[ContentTask],
+    versions_by_task: dict[str, list[ContentVersion]],
+    jobs_by_version: dict[str, list[PublishJob]],
+) -> list[dict]:
+    found: list[dict] = []
+    for task in tasks:
+        seen_urls = set()
+        for version in versions_by_task.get(task.id, []):
+            url = version.video_url or ""
+            if url:
+                seen_urls.add(url)
+            found.append(
+                {
+                    "id": version.id,
+                    "task_id": task.id,
+                    "kind": "video",
+                    "title": f"Video v{version.version_no}",
+                    "url": url,
+                    "caption": version.caption or "",
+                    "status": version.review_status,
+                    "source": version.source,
+                    "note": version.review_note or "",
+                    "created_at": version.created_at.isoformat() if version.created_at else None,
+                    "posts": [
+                        {
+                            "platform": job.platform,
+                            "status": job.status,
+                            "public_url": job.public_url or "",
+                            "error": job.error or "",
+                        }
+                        for job in jobs_by_version.get(version.id, [])
+                    ],
+                }
+            )
+        draft = task.draft_video_url or ""
+        if draft and draft not in seen_urls:
+            found.append(
+                {
+                    "id": f"draft-{task.id}",
+                    "task_id": task.id,
+                    "kind": "video",
+                    "title": "Uploaded video",
+                    "url": draft,
+                    "caption": "",
+                    "status": "uploaded",
+                    "source": task.path,
+                    "note": "",
+                    "created_at": task.updated_at.isoformat() if task.updated_at else None,
+                    "posts": [],
+                }
+            )
+    return found
+
+
 def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
     from core.marketing.llm import text_provider, video_ready, zernio_ready
 
@@ -284,6 +381,7 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
         "business": business_dict(business, notify_phone_for(db, business)),
         "catalog": [package_dict(p) for p in packages],
         "week": week_dict(week, ideas) if week else None,
+        "strategies": strategy_records(db, business.id, tasks, by_task, jobs),
         "tasks": [task_dict(t, by_task.get(t.id, [])) for t in tasks],
         "jobs": [job_dict(j, metrics.get(j.id)) for j in jobs],
         "lessons": [lesson_dict(row) for row in lessons],
@@ -294,6 +392,28 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
         },
         "server_today": datetime.now(timezone.utc).date().isoformat(),
     }
+
+
+def _stored_prompts(raw) -> list[dict]:
+    prompts: list[dict] = []
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("prompt") or "").strip()
+        if not text:
+            continue
+        kind = str(item.get("kind") or "resource").lower()
+        if kind not in {"image", "video", "resource"}:
+            kind = "resource"
+        prompts.append(
+            {
+                "id": str(item.get("id") or new_id()),
+                "kind": kind,
+                "title": str(item.get("title") or kind.title())[:160],
+                "prompt": text[:3000],
+            }
+        )
+    return prompts
 
 
 def _stored_steps(raw) -> list[dict]:
@@ -337,6 +457,7 @@ def add_idea(db: Session, week: StrategyWeek, payload: dict) -> StrategyIdea:
         why=payload.get("why") or "",
         brief=payload.get("brief") or "",
         steps=_stored_steps(payload.get("steps")),
+        prompts=_stored_prompts(payload.get("prompts")),
         status="proposed",
         decision_note="",
         created_at=datetime.now(timezone.utc),
