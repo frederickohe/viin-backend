@@ -363,6 +363,20 @@ def _submissions(
     return found
 
 
+def _account_status() -> list[dict]:
+    from core.marketing.zernio_accounts import PUBLISH_PLATFORMS, connected_accounts
+
+    by_platform = {item["platform"]: item for item in connected_accounts()}
+    return [
+        {
+            "platform": platform,
+            "name": (by_platform.get(platform) or {}).get("name") or "",
+            "connected": platform in by_platform,
+        }
+        for platform in PUBLISH_PLATFORMS
+    ]
+
+
 def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
     from core.marketing.llm import text_provider, video_ready, zernio_ready
 
@@ -389,6 +403,7 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
             "text": text_provider(),
             "video": video_ready(),
             "zernio": zernio_ready(),
+            "accounts": _account_status(),
         },
         "server_today": datetime.now(timezone.utc).date().isoformat(),
     }

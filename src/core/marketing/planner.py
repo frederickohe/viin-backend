@@ -95,7 +95,7 @@ def _idea(
         "caption": caption,
         "hashtags": hashtags,
         "call_to_action": call_to_action,
-        "platforms": ["instagram", "tiktok", "facebook"],
+        "platforms": ["instagram", "tiktok", "youtube"],
         "suggested_day": day,
         "why": why,
         "brief": (
@@ -353,9 +353,18 @@ def sanitize_model_ideas(
         title = str(item.get("title") or "").strip()
         if not title:
             continue
-        platforms = item.get("platforms") or ["instagram", "tiktok", "facebook"]
-        if not isinstance(platforms, list):
-            platforms = ["instagram", "tiktok", "facebook"]
+        raw_platforms = item.get("platforms") or ["instagram", "tiktok", "youtube"]
+        if not isinstance(raw_platforms, list):
+            raw_platforms = ["instagram", "tiktok", "youtube"]
+        platforms = []
+        for name in raw_platforms:
+            key = str(name).strip().lower()
+            if key == "youtube shorts":
+                key = "youtube"
+            if key in {"instagram", "tiktok", "youtube"} and key not in platforms:
+                platforms.append(key)
+        if not platforms:
+            platforms = ["instagram", "tiktok", "youtube"]
         brief = str(item.get("brief") or "").strip()
         if not brief:
             parts = [

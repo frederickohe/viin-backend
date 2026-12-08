@@ -40,13 +40,7 @@ from core.marketing.service.records import (
 )
 from utilities.dbconfig import SessionLocal
 
-ZERNIO_PLATFORMS = {
-    "instagram": "instagram",
-    "facebook": "facebook",
-    "tiktok": "tiktok",
-    "youtube": "youtube",
-    "youtube shorts": "youtube",
-}
+ZERNIO_PLATFORMS = ("instagram", "tiktok", "youtube")
 
 
 class MarketingService:
@@ -410,21 +404,25 @@ class MarketingService:
         if version.review_status != "approved":
             raise ValueError("Publish only an approved video")
         idea = find_owned_idea(self.db, business.id, task.idea_id)
-        platforms = idea.platforms or ["instagram"]
-        accounts = business.social_accounts or {}
+        from core.marketing.zernio_accounts import account_map
+        from sqlalchemy.orm.attributes import flag_modified
+
+        connected = account_map()
+        stored = dict(business.social_accounts or {})
+        for platform, account_id in connected.items():
+            stored[platform] = account_id
+        stored.pop("facebook", None)
+        business.social_accounts = stored
+        flag_modified(business, "social_accounts")
         content = " ".join(part for part in [version.caption, idea.hashtags] if part).strip()
         targets: list[tuple[str, str]] = []
         skipped: list[tuple[str, str]] = []
-        for raw in platforms:
-            key = ZERNIO_PLATFORMS.get(str(raw).strip().lower())
-            if key is None:
-                skipped.append((str(raw), "This platform is not published through Zernio."))
-                continue
-            account_id = str(accounts.get(key) or "").strip()
-            if not account_id:
-                skipped.append((key, f"Save the Zernio account id for {key}."))
-                continue
-            targets.append((key, account_id))
+        for platform in ZERNIO_PLATFORMS:
+            account_id = connected.get(platform) or str(stored.get(platform) or "").strip()
+            if account_id:
+                targets.append((platform, account_id))
+            else:
+                skipped.append((platform, f"{platform.title()} is not connected in Zernio yet."))
 
         zernio_id = ""
         public_by_platform: dict[str, str] = {}
@@ -440,6 +438,10 @@ class MarketingService:
                 title=idea.title,
             )
 
+        self.db.query(PublishJob).filter(
+            PublishJob.version_id == version.id,
+            PublishJob.status.in_(["needs_setup", "skipped", "failed"]),
+        ).delete(synchronize_session=False)
         for platform, _account in targets:
             status = "failed"
             error = shared_error
@@ -467,7 +469,7 @@ class MarketingService:
                     version_id=version.id,
                     business_id=business.id,
                     platform=platform[:40],
-                    status="needs_setup",
+                    status="skipped",
                     zernio_post_id="",
                     public_url="",
                     error=reason,
@@ -770,7 +772,8 @@ class MarketingService:
             "visual_direction, caption, hashtags, call_to_action, platforms, suggested_day, why, brief, steps, prompts. "
             "concept is one sentence. why is why this creates customers over time. "
             "steps is an array of objects with kind (content or work), title, and detail. "
-            "prompts is an array of objects with kind (image, video, or resource), title, and prompt."
+            "prompts is an array of objects with kind (image, video, or resource), title, and prompt. "
+            "platforms may only be instagram, tiktok, and youtube. Never facebook or linkedin."
         )
         try:
             text = complete(system, user, max_tokens=6000, timeout=100)
@@ -848,7 +851,14 @@ class MarketingService:
             .first()
         )
         if latest and latest.review_status == "approved" and str(latest.video_url).startswith("https://"):
-            already = self.db.query(PublishJob).filter(PublishJob.version_id == latest.id).count()
+            already = (
+                self.db.query(PublishJob)
+                .filter(
+                    PublishJob.version_id == latest.id,
+                    PublishJob.status.in_(["published", "scheduled"]),
+                )
+                .count()
+            )
             if already:
                 return self.workspace(owner_user_id)
             self.publish_version(owner_user_id, latest.id, True)
