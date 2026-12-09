@@ -81,7 +81,12 @@ def sync_posts(db: Session, business_id: str) -> None:
                 changed = True
             elif status in {"failed", "error"}:
                 job.status = "failed"
-                job.error = str(remote.get("error") or remote.get("message") or "The platform rejected this video.")[:500]
+                job.error = str(
+                    remote.get("errorMessage")
+                    or remote.get("error")
+                    or remote.get("message")
+                    or "The platform did not accept this video."
+                )[:500]
                 changed = True
     if changed:
         db.commit()

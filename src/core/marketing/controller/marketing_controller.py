@@ -218,6 +218,11 @@ class StepUpdate(BaseModel):
     status: str
 
 
+class IdeaScore(BaseModel):
+    score: int = Field(ge=1, le=5)
+    note: str = ""
+
+
 @marketing_routes.post("/strategy/run")
 def run_strategy(
     payload: StrategyRun | None = None,
@@ -250,6 +255,17 @@ def decide_idea(
 ):
     user_id = current_user_id(authjwt, db)
     return _call(lambda: MarketingService(db).decide_idea(user_id, idea_id, payload.action, payload.note))
+
+
+@marketing_routes.post("/ideas/{idea_id}/score")
+def score_idea(
+    idea_id: str,
+    payload: IdeaScore,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    return _call(lambda: MarketingService(db).score_idea(user_id, idea_id, payload.score, payload.note))
 
 
 @marketing_routes.post("/ideas/{idea_id}/tasks")

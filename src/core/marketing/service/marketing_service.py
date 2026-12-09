@@ -331,7 +331,6 @@ class MarketingService:
         from core.marketing.model.marketing import StrategyWeek
 
         if existing:
-            self._drop_proposed(business.id, existing.id)
             week = existing
             week.source = source
             week.owner_note = note
@@ -668,17 +667,56 @@ class MarketingService:
             return (business.flow_mode or "gates") != "autonomous"
         return bool(business.gate_posting)
 
-    def _drop_proposed(self, business_id: str, week_id: str) -> None:
-        from core.marketing.service.records import ideas_for_week
+    def score_idea(self, owner_user_id: str, idea_id: str, score: int, note: str = "") -> dict:
+        business = require_business(self.db, owner_user_id)
+        idea = find_owned_idea(self.db, business.id, idea_id)
+        if score < 1 or score > 5:
+            raise ValueError("Score the strategy from 1 to 5")
+        idea.score = score
+        idea.score_note = (note or "").strip()[:500]
+        self.db.commit()
+        return self.workspace(owner_user_id)
 
-        tasked = {
-            row.idea_id
-            for row in self.db.query(ContentTask).filter(ContentTask.business_id == business_id).all()
-        }
-        for idea in ideas_for_week(self.db, week_id):
-            if idea.status == "proposed" and idea.id not in tasked:
-                self.db.delete(idea)
-        self.db.flush()
+    def _strategy_library(self, business_id: str) -> str:
+        from core.marketing.service.records import ideas_for_business, jobs_for, latest_metrics, tasks_for, versions_for
+
+        ideas = ideas_for_business(self.db, business_id)
+        if not ideas:
+            return "No kept strategies yet. Do not invent past results."
+        tasks = tasks_for(self.db, business_id)
+        versions = versions_for(self.db, [task.id for task in tasks])
+        jobs = jobs_for(self.db, business_id)
+        metrics = latest_metrics(self.db, [job.id for job in jobs])
+        tasks_by_idea: dict[str, list] = {}
+        for task in tasks:
+            tasks_by_idea.setdefault(task.idea_id, []).append(task)
+        versions_by_task: dict[str, list[str]] = {}
+        for version in versions:
+            versions_by_task.setdefault(version.task_id, []).append(version.id)
+        jobs_by_version: dict[str, list] = {}
+        for job in jobs:
+            jobs_by_version.setdefault(job.version_id, []).append(job)
+        ranked = sorted(ideas, key=lambda idea: (idea.score is None, -(idea.score or 0)))
+        lines = []
+        for idea in ranked[:24]:
+            views = likes = comments = 0
+            posts: list[str] = []
+            for task in tasks_by_idea.get(idea.id, []):
+                for version_id in versions_by_task.get(task.id, []):
+                    for job in jobs_by_version.get(version_id, []):
+                        snap = metrics.get(job.id)
+                        if snap is not None:
+                            views += snap.views or 0
+                            likes += snap.likes or 0
+                            comments += snap.comments or 0
+                        posts.append(f"{job.platform}:{job.status}")
+            score = f"{idea.score}/5" if idea.score else "unscored"
+            note = f" Note: {(idea.score_note or '')[:160]}" if idea.score_note else ""
+            lines.append(
+                f"- score {score} | {idea.status} | {idea.title} | {idea.objective} | {(idea.concept or '')[:220]} "
+                f"Result: views={views} likes={likes} comments={comments} posts={', '.join(posts) or 'none'}.{note}"
+            )
+        return "\n".join(lines)
 
     def _open_configured_task(self, owner_user_id: str, idea_id: str) -> None:
         business = require_business(self.db, owner_user_id)
@@ -834,8 +872,9 @@ class MarketingService:
             "Return only a JSON array of exactly 3 strategies. "
             "Each strategy must be specific enough that a person can carry it out this week "
             "and still be building a customer who orders again. "
-            "Read the business, the in-stock catalog, the past posts, and the lessons. "
-            "Repeat what earned enquiries. Stop what did not. If a number is missing, say so. "
+            "Read the business, the in-stock catalog, the kept strategies, the past posts, and the lessons. "
+            "Repeat the shape of strategies scored 4 or 5. Do not repeat strategies scored 1 or 2. "
+            "If a number is missing, say so. "
             "Use package_id only from the in-stock list. Use null when the strategy is not about one package. "
             "Never invent a product, a price, a testimonial, a delivery time, or a package that is not in stock. "
             "Prices are Ghana cedis and only when a price is given. "
@@ -866,6 +905,7 @@ class MarketingService:
             f"Objectives: {business.objectives}\n"
             f"In-stock packages: {available}\n"
             f"Not in stock, do not pitch: {unavailable}\n"
+            f"Kept strategies:\n{self._strategy_library(business.id)}\n"
             f"Past posts:\n{history}\n"
             f"Lessons: {lessons or ['None recorded.']}\n"
             f"Today: {week_of.isoformat()}\n"
@@ -896,6 +936,8 @@ class MarketingService:
             "Each one is a video they can film this week, plus the work around it, "
             "and how the series keeps a viewer coming back. "
             "Do not invent a product, a sponsor, a price, a gift package, or a view count. "
+            "Read the kept strategies. Repeat the shape of anything scored 4 or 5. "
+            "Do not repeat anything scored 1 or 2. "
             "platforms may only be tiktok, youtube, and instagram. "
             "Each brief is 220 to 380 words. Each strategy has 4 steps: one content step for the video they film, "
             "and work steps for the shot list, the edit, and replying to comments. "
@@ -909,6 +951,7 @@ class MarketingService:
             f"Voice: {business.voice}\n"
             f"Audience: {business.audience}\n"
             f"Objectives: {business.objectives}\n"
+            f"Kept strategies:\n{self._strategy_library(business.id)}\n"
             f"Past posts:\n{history}\n"
             f"Lessons: {lessons or ['None recorded.']}\n"
             f"Today: {week_of.isoformat()}\n"
@@ -1162,7 +1205,11 @@ class MarketingService:
         if any(platform == "youtube" for platform, _ in targets):
             for entry in payload["platforms"]:
                 if entry["platform"] == "youtube":
-                    entry["platformSpecificData"] = {"title": title[:100]}
+                    entry["platformSpecificData"] = {
+                        "title": (title or "Video")[:100],
+                        "visibility": "public",
+                        "madeForKids": False,
+                    }
         try:
             response = httpx.post(
                 f"{base}/posts",

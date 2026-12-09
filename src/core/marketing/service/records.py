@@ -88,6 +88,8 @@ def idea_dict(row: StrategyIdea) -> dict:
         "prompts": list(row.prompts or []),
         "status": row.status,
         "decision_note": row.decision_note or "",
+        "score": row.score,
+        "score_note": row.score_note or "",
     }
 
 
@@ -506,6 +508,8 @@ def add_idea(db: Session, week: StrategyWeek, payload: dict) -> StrategyIdea:
         prompts=_stored_prompts(payload.get("prompts")),
         status="proposed",
         decision_note="",
+        score=None,
+        score_note="",
         created_at=datetime.now(timezone.utc),
     )
     db.add(row)
