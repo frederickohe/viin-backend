@@ -67,11 +67,16 @@ def parse_json_array(text: str) -> list[dict[str, Any]]:
     cleaned = text.strip()
     cleaned = re.sub(r"^```(?:json)?", "", cleaned).strip()
     cleaned = re.sub(r"```$", "", cleaned).strip()
-    start = cleaned.find("[")
-    end = cleaned.rfind("]")
-    if start == -1 or end == -1:
-        return []
-    parsed = json.loads(cleaned[start : end + 1])
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, dict)]
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(cleaned):
+        if char not in "{[":
+            continue
+        try:
+            parsed, _end = decoder.raw_decode(cleaned[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return [parsed]
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+    return []

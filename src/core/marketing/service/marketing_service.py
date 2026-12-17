@@ -42,6 +42,63 @@ from utilities.dbconfig import SessionLocal
 
 ZERNIO_PLATFORMS = ("instagram", "tiktok", "youtube")
 
+_SECTION_KEYS = (
+    "overview",
+    "description",
+    "setting & visual direction",
+    "characters & cast",
+    "script / dialogue",
+    "beats",
+    "product showcase",
+    "video generation prompt",
+    "caption",
+)
+
+
+def _section_key(line: str) -> str:
+    key = line.strip().lower().split("(", 1)[0].strip().rstrip(":").strip()
+    for known in _SECTION_KEYS:
+        if key == known or key.startswith(known):
+            return known
+    return ""
+
+
+def _note_sections(note: str) -> dict[str, str]:
+    sections: dict[str, list[str]] = {}
+    current = ""
+    for line in note.splitlines():
+        key = _section_key(line)
+        if key:
+            current = key
+            sections.setdefault(current, [])
+            continue
+        if current:
+            sections[current].append(line)
+    return {key: "\n".join(lines).strip() for key, lines in sections.items()}
+
+
+def _labeled_value(note: str, label: str) -> str:
+    prefix = label.lower() + ":"
+    for line in note.splitlines():
+        if line.strip().lower().startswith(prefix):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def _caption_text(block: str) -> str:
+    paragraphs = [part.strip() for part in block.split("\n\n") if part.strip()]
+    for paragraph in paragraphs:
+        if "#" not in paragraph:
+            continue
+        lines = [
+            line.strip()
+            for line in paragraph.splitlines()
+            if line.strip() and "suggested caption" not in line.lower() and not line.lower().startswith("not included")
+        ]
+        if lines:
+            return "\n".join(lines)
+    return ""
+
 
 class MarketingService:
     def __init__(self, db: Session):
@@ -386,9 +443,7 @@ class MarketingService:
         if len(note) < 20:
             raise ValueError("Write a bit more about the strategy you want. A few sentences is enough.")
         packages = [package_dict(item) for item in catalog_for(self.db, business.id)]
-        shaped = self._shape_owner_note(business, note[:8000], packages)
-        if not shaped:
-            raise ValueError("Viin could not shape that into a strategy. Add a little more detail and try again.")
+        shaped = self._shape_owner_note(business, note[:8000], packages) or self._strategy_from_note(note[:8000])
         payload = shaped
         week_of = datetime.now(timezone.utc).date()
         week = week_exists(self.db, business.id, week_of)
@@ -933,9 +988,10 @@ class MarketingService:
             system = (
                 "You are the marketing manager. The owner has described one strategy in their own words. "
                 "Return only a JSON array with exactly one object. "
-                "Keep their intent, their offer, and their facts. Make it specific enough to carry out. "
-                "Do not invent a product, a price, a testimonial, or a package that is not in stock. "
+                "Keep their intent, their offer, and their facts, including a price or product they named. "
+                "Do not invent a price or product they did not write. "
                 "Use package_id only from the in-stock list, or null. "
+                "Return the JSON array and nothing else. No introduction, no markdown. "
                 "platforms may only be instagram, tiktok, and youtube. "
                 f"Restrictions: {business.restrictions}"
             )
@@ -976,6 +1032,97 @@ class MarketingService:
             fill=False,
         )
         return cleaned[0] if cleaned else None
+
+    def _strategy_from_note(self, note: str) -> dict:
+        """Use the owner's own words when the model reply cannot be read."""
+        title = ""
+        for line in note.splitlines():
+            lowered = line.strip().lower()
+            if lowered.startswith("strategy name:"):
+                title = line.split(":", 1)[1].strip()
+                break
+        if not title:
+            title = next((line.strip() for line in note.splitlines() if line.strip()), "Strategy")
+        sections = _note_sections(note)
+        overview = sections.get("overview") or ""
+        description = sections.get("description") or ""
+        visual = sections.get("setting & visual direction") or sections.get("visual direction") or ""
+        video_prompt = sections.get("video generation prompt") or sections.get("video generation prompt (as used)") or ""
+        caption_block = sections.get("caption") or ""
+        caption = _caption_text(caption_block) or _caption_text(note)
+        hashtags = " ".join(part for part in caption.split() if part.startswith("#"))
+        audience = _labeled_value(note, "Target audience")
+        objective = _labeled_value(note, "Goal") or "awareness"
+        call = _labeled_value(note, "Order channel")
+        if not call and "gift-moshop.com" in note.lower():
+            call = "Order at gift-moshop.com"
+        brief = "\n\n".join(
+            part
+            for part in (
+                overview,
+                description,
+                sections.get("product showcase") or "",
+            )
+            if part
+        )
+        if not brief:
+            brief = note
+        storyline = sections.get("beats") or sections.get("script / dialogue") or description or overview
+        hook = next((line.strip() for line in (storyline or "").splitlines() if line.strip()), title)
+        return {
+            "title": title[:160],
+            "objective": objective[:80],
+            "audience": audience[:500],
+            "package_id": None,
+            "concept": (overview or description or title)[:300],
+            "hook": hook[:400],
+            "storyline": (storyline or note)[:2000],
+            "visual_direction": (visual or overview)[:1200],
+            "caption": caption[:2000],
+            "hashtags": hashtags[:300],
+            "call_to_action": (call or "Order")[:200],
+            "platforms": ["instagram", "tiktok", "youtube"],
+            "suggested_day": "",
+            "why": (overview or description or title)[:1500],
+            "brief": brief[:8000],
+            "steps": [
+                {
+                    "kind": "work",
+                    "title": "Confirm the offer in the notes",
+                    "detail": "Use only the product, price, and link the owner wrote.",
+                    "status": "open",
+                },
+                {
+                    "kind": "content",
+                    "title": f"Make the video: {title[:120]}",
+                    "detail": (video_prompt or storyline or note)[:1500],
+                    "status": "open",
+                },
+                {
+                    "kind": "work",
+                    "title": "Post the caption and answer replies",
+                    "detail": caption[:1500] or "Reply the same day with the offer named in the notes.",
+                    "status": "open",
+                },
+            ],
+            "prompts": [
+                {
+                    "kind": "video",
+                    "title": "Video",
+                    "prompt": (video_prompt or note)[:3000],
+                },
+                {
+                    "kind": "image",
+                    "title": "Image",
+                    "prompt": (visual or overview or note)[:3000],
+                },
+                {
+                    "kind": "resource",
+                    "title": "Caption",
+                    "prompt": (caption or brief)[:3000],
+                },
+            ],
+        }
 
     def _ideas(
         self,
