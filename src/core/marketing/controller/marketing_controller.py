@@ -4,7 +4,8 @@ from typing import Optional
 
 from another_fastapi_jwt_auth import AuthJWT
 from another_fastapi_jwt_auth.exceptions import MissingTokenError
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -385,6 +386,26 @@ def review_version(
             user_id, version_id, payload.action, payload.note, payload.caption
         )
     )
+
+
+@marketing_routes.api_route("/videos/{version_id}.mp4", methods=["GET", "HEAD"])
+def published_video(version_id: str, request: Request, db: Session = Depends(get_db)):
+    from core.marketing.model.marketing import ContentVersion
+    from core.marketing.video_publish import video_body, video_head
+
+    row = db.query(ContentVersion).filter(ContentVersion.id == version_id).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+    try:
+        if request.method == "HEAD":
+            status, headers = video_head(version_id)
+            return Response(status_code=status, headers=headers)
+        status, headers, body = video_body(version_id, request.headers.get("range"))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Video not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=416, detail=str(exc)) from exc
+    return StreamingResponse(body, status_code=status, headers=headers, media_type="video/mp4")
 
 
 @marketing_routes.post("/versions/{version_id}/publish")

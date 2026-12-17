@@ -3,6 +3,12 @@
 # Set Python path to include the app directory
 export PYTHONPATH="${PYTHONPATH}:/app"
 
+# Instagram downloads the file itself, so every post is converted to MP4 first.
+if ! command -v ffmpeg >/dev/null 2>&1; then
+    echo "Installing ffmpeg..."
+    apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
+fi
+
 # Check if requirements.txt has changed and reinstall if needed
 if [ -f /app/.requirements.hash ]; then
     CURRENT_HASH=$(md5sum /app/requirements.txt | awk '{print $1}')
@@ -144,6 +150,6 @@ exec gunicorn \
 	--error-logfile - \
 	--access-logfile - \
 	--log-level info \
-	--timeout 120 \
+	--timeout 180 \
 	src.main:app
 

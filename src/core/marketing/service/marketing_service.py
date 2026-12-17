@@ -635,6 +635,12 @@ class MarketingService:
         if not keys:
             shared_error = "Connect a Zernio account for this agent before posting."
 
+        video_url = version.video_url
+        if posts:
+            from core.marketing.video_publish import ensure_public_mp4
+
+            video_url = ensure_public_mp4(version.id, version.video_url)
+
         self.db.query(PublishJob).filter(
             PublishJob.version_id == version.id,
             PublishJob.status.in_(["needs_setup", "skipped", "failed"]),
@@ -645,7 +651,7 @@ class MarketingService:
             for key, targets in posts:
                 zernio_id, public_by_platform, error = self._zernio_post(
                     content=content,
-                    video_url=version.video_url,
+                    video_url=video_url,
                     targets=targets,
                     publish_now=publish_now,
                     title=idea.title,
