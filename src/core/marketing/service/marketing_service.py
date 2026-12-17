@@ -1071,7 +1071,7 @@ class MarketingService:
         hook = next((line.strip() for line in (storyline or "").splitlines() if line.strip()), title)
         return {
             "title": title[:160],
-            "objective": objective[:80],
+            "objective": objective[:500],
             "audience": audience[:500],
             "package_id": None,
             "concept": (overview or description or title)[:300],
@@ -1079,7 +1079,7 @@ class MarketingService:
             "storyline": (storyline or note)[:2000],
             "visual_direction": (visual or overview)[:1200],
             "caption": caption[:2000],
-            "hashtags": hashtags[:300],
+            "hashtags": hashtags[:500],
             "call_to_action": (call or "Order")[:200],
             "platforms": ["instagram", "tiktok", "youtube"],
             "suggested_day": "",

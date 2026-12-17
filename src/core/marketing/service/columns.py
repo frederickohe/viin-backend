@@ -54,6 +54,9 @@ _STATEMENTS = (
     "DROP INDEX IF EXISTS ix_marketing_businesses_owner_user_id",
     "CREATE INDEX IF NOT EXISTS ix_marketing_businesses_owner ON marketing_businesses (owner_user_id)",
     "UPDATE marketing_businesses SET zernio_keys = '[]'::json WHERE zernio_keys IS NULL",
+    "ALTER TABLE marketing_strategy_ideas ALTER COLUMN objective TYPE TEXT",
+    "ALTER TABLE marketing_strategy_ideas ALTER COLUMN hashtags TYPE TEXT",
+    "ALTER TABLE marketing_strategy_ideas ALTER COLUMN suggested_day TYPE VARCHAR(80)",
 )
 
 

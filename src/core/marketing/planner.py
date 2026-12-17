@@ -410,6 +410,12 @@ def _prompts(raw: Any, title: str, item: dict[str, Any]) -> list[dict[str, str]]
     return prompts[:6]
 
 
+def _hashtag_text(raw: Any) -> str:
+    if isinstance(raw, list):
+        return " ".join(str(tag).strip() for tag in raw if str(tag).strip())
+    return str(raw or "").strip()
+
+
 def sanitize_model_ideas(
     raw: list[dict[str, Any]],
     packages: list[dict[str, Any]],
@@ -457,7 +463,7 @@ def sanitize_model_ideas(
         kept.append(
             {
                 "title": title[:160],
-                "objective": str(item.get("objective") or "awareness")[:80],
+                "objective": str(item.get("objective") or "awareness")[:500],
                 "audience": str(item.get("audience") or "")[:500],
                 "package_id": package["id"] if package else None,
                 "package_name": package["name"] if package else None,
@@ -469,10 +475,10 @@ def sanitize_model_ideas(
                     or "Use only GiftMo catalog photos and the logo."
                 )[:1200],
                 "caption": str(item.get("caption") or "")[:2000],
-                "hashtags": str(item.get("hashtags") or "#GiftMo")[:300],
+                "hashtags": (_hashtag_text(item.get("hashtags")) or "#GiftMo")[:500],
                 "call_to_action": str(item.get("call_to_action") or "Visit GiftMo")[:200],
                 "platforms": [str(p)[:40] for p in platforms][:5],
-                "suggested_day": str(item.get("suggested_day") or "Monday")[:20],
+                "suggested_day": str(item.get("suggested_day") or "Monday")[:80],
                 "why": str(item.get("why") or "")[:1500],
                 "brief": brief[:8000],
                 "steps": _ensure_step_kinds(_steps(item.get("steps")), title, item),
