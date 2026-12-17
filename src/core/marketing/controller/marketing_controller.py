@@ -241,21 +241,7 @@ class StrategyRun(BaseModel):
 
 
 class OwnerStrategy(BaseModel):
-    title: str = Field(min_length=1, max_length=160)
-    objective: str = ""
-    audience: str = ""
-    concept: str = ""
-    brief: str = ""
-    hook: str = ""
-    storyline: str = ""
-    visual_direction: str = ""
-    caption: str = ""
-    hashtags: str = ""
-    call_to_action: str = ""
-    suggested_day: str = ""
-    why: str = ""
-    platforms: list[str] = []
-    tasks: str = ""
+    note: str = Field(min_length=20, max_length=8000)
 
 
 class StepUpdate(BaseModel):

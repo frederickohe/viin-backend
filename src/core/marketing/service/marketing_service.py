@@ -382,66 +382,14 @@ class MarketingService:
 
     def add_owner_strategy(self, owner_user_id: str, fields: dict) -> dict:
         business = require_business(self.db, owner_user_id)
-        title = str(fields.get("title") or "").strip()
-        if not title:
-            raise ValueError("Give the strategy a title")
-        platforms: list[str] = []
-        for name in fields.get("platforms") or ["instagram", "tiktok", "youtube"]:
-            key = str(name).strip().lower()
-            if key in ZERNIO_PLATFORMS and key not in platforms:
-                platforms.append(key)
-        if not platforms:
-            raise ValueError("Choose at least one of Instagram, TikTok, or YouTube")
-        brief = str(fields.get("brief") or "").strip()
-        concept = str(fields.get("concept") or "").strip() or brief
-        storyline = str(fields.get("storyline") or "").strip()
-        payload = {
-            "title": title[:160],
-            "objective": str(fields.get("objective") or "awareness").strip()[:80] or "awareness",
-            "audience": str(fields.get("audience") or "").strip()[:500],
-            "concept": concept[:1200],
-            "hook": str(fields.get("hook") or "").strip()[:400],
-            "storyline": storyline[:2000],
-            "visual_direction": str(fields.get("visual_direction") or "").strip()[:1200],
-            "caption": str(fields.get("caption") or "").strip()[:2000],
-            "hashtags": str(fields.get("hashtags") or "").strip()[:300],
-            "call_to_action": str(fields.get("call_to_action") or "").strip()[:200],
-            "platforms": platforms,
-            "suggested_day": str(fields.get("suggested_day") or "").strip()[:20],
-            "why": str(fields.get("why") or "").strip()[:1500],
-            "brief": brief[:8000],
-        }
-        steps = []
-        for line in str(fields.get("tasks") or "").splitlines():
-            task_title = line.strip()
-            if not task_title:
-                continue
-            steps.append({"kind": "work", "title": task_title[:160], "detail": "", "status": "open"})
-            if len(steps) == 5:
-                break
-        steps.append(
-            {
-                "kind": "content",
-                "title": f"Make the video: {title[:120]}",
-                "detail": (storyline or concept or brief)[:1500],
-                "status": "open",
-            }
-        )
-        prompts = []
-        video_prompt = "\n\n".join(
-            part for part in (payload["hook"], payload["storyline"], payload["visual_direction"]) if part
-        )
-        if video_prompt:
-            prompts.append({"kind": "video", "title": "Video", "prompt": video_prompt[:3000]})
-        if payload["visual_direction"]:
-            prompts.append({"kind": "image", "title": "Image", "prompt": payload["visual_direction"][:3000]})
-        caption_prompt = "\n".join(
-            part for part in (payload["caption"], payload["hashtags"], payload["call_to_action"]) if part
-        )
-        if caption_prompt:
-            prompts.append({"kind": "resource", "title": "Caption", "prompt": caption_prompt[:3000]})
-        payload["steps"] = steps
-        payload["prompts"] = prompts
+        note = str(fields.get("note") or "").strip()
+        if len(note) < 20:
+            raise ValueError("Write a bit more about the strategy you want. A few sentences is enough.")
+        packages = [package_dict(item) for item in catalog_for(self.db, business.id)]
+        shaped = self._shape_owner_note(business, note[:8000], packages)
+        if not shaped:
+            raise ValueError("Viin could not shape that into a strategy. Add a little more detail and try again.")
+        payload = shaped
         week_of = datetime.now(timezone.utc).date()
         week = week_exists(self.db, business.id, week_of)
         if week is None:
@@ -947,6 +895,87 @@ class MarketingService:
                 + (f" Error: {job.error[:120]}" if job.error else "")
             )
         return "\n".join(lines)
+
+    def _shape_owner_note(self, business: MarketingBusiness, note: str, packages: list[dict]) -> dict | None:
+        if text_provider() == "none":
+            raise ValueError("Viin cannot shape a strategy until a language model is configured.")
+        personal = (business.kind or "business") == "personal"
+        allowed = {item["id"] for item in packages if item.get("available") and item.get("id")}
+        in_stock = [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "contents": item["contents"],
+                "price_ghs": item["price_ghs"],
+            }
+            for item in packages
+            if item.get("available")
+        ]
+        if personal:
+            system = (
+                "You shape one strategy for a personal tech channel. The owner films the video. "
+                "Return only a JSON array with exactly one object. "
+                "Keep every fact the owner wrote. Do not replace their idea with a different one. "
+                "Fill the gaps so the strategy matches the channel's usual structure: a brief, the video, "
+                "the work around it, and prompts a person can film from. "
+                "Do not invent a product, a sponsor, a price, a gift package, or a view count. "
+                "platforms may only be instagram, tiktok, and youtube. "
+                f"Restrictions: {business.restrictions}"
+            )
+            context = (
+                f"Channel: {business.name}\n"
+                f"Description: {business.description}\n"
+                f"Voice: {business.voice}\n"
+                f"Audience: {business.audience}\n"
+                f"Objectives: {business.objectives}\n"
+            )
+        else:
+            system = (
+                "You are the marketing manager. The owner has described one strategy in their own words. "
+                "Return only a JSON array with exactly one object. "
+                "Keep their intent, their offer, and their facts. Make it specific enough to carry out. "
+                "Do not invent a product, a price, a testimonial, or a package that is not in stock. "
+                "Use package_id only from the in-stock list, or null. "
+                "platforms may only be instagram, tiktok, and youtube. "
+                f"Restrictions: {business.restrictions}"
+            )
+            context = (
+                f"Business: {business.name}\n"
+                f"Market: {business.market}\n"
+                f"Voice: {business.voice}\n"
+                f"Audience: {business.audience}\n"
+                f"Objectives: {business.objectives}\n"
+                f"In-stock packages: {in_stock}\n"
+            )
+        user = (
+            f"{context}"
+            f"What the owner wants:\n{note}\n\n"
+            "Shape that into one strategy with these fields: title, objective, audience, package_id, concept, "
+            "hook, storyline, visual_direction, caption, hashtags, call_to_action, platforms, suggested_day, "
+            "why, brief, steps, prompts. "
+            "concept is one sentence. why says why this works. brief is the full plan in their words, tightened. "
+            "steps is 4 to 6 objects with kind (content or work), title, and detail. "
+            "Include one content step for the video and the rest as work. "
+            "prompts is one image, one video, and one resource. Each has kind, title, and prompt. "
+            "A prompt must be usable on its own and must not add facts the owner did not give you."
+        )
+        try:
+            text = complete(system, user, max_tokens=3500, timeout=90)
+            parsed = parse_json_array(text or "")
+        except Exception as exc:
+            logger.warning("[MARKETING] Owner strategy could not be shaped: {}", exc)
+            return None
+        for item in parsed:
+            if item.get("package_id") not in allowed:
+                item["package_id"] = None
+        cleaned = sanitize_model_ideas(
+            parsed,
+            [] if personal else packages,
+            today=datetime.now(timezone.utc).date(),
+            limit=1,
+            fill=False,
+        )
+        return cleaned[0] if cleaned else None
 
     def _ideas(
         self,

@@ -416,6 +416,8 @@ def sanitize_model_ideas(
     *,
     today: date | None = None,
     lessons: list[str] | None = None,
+    limit: int = 3,
+    fill: bool = True,
 ) -> list[dict[str, Any]]:
     """Keep model ideas that cite an in-stock package id, and fill up to three."""
     allowed = {p["id"]: p for p in packages if p.get("available") and p.get("id")}
@@ -477,16 +479,16 @@ def sanitize_model_ideas(
                 "prompts": _prompts(item.get("prompts"), title, item),
             }
         )
-        if len(kept) == 3:
+        if len(kept) == limit:
             break
 
-    if len(kept) < 3:
+    if fill and len(kept) < limit:
         filler = deterministic_ideas(packages, today=today, lessons=lessons)
         used = {i["title"] for i in kept}
         for idea in filler:
-            if len(kept) >= 3:
+            if len(kept) >= limit:
                 break
             if idea["title"] in used:
                 continue
             kept.append(idea)
-    return kept[:3]
+    return kept[:limit]
