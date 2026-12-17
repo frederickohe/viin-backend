@@ -15,8 +15,8 @@ from core.marketing.service.records import new_id
 _synced: dict[str, float] = {}
 
 
-def _headers() -> dict[str, str] | None:
-    key = os.getenv("ZERNIO_API_KEY", "").strip()
+def _headers(api_key: str) -> dict[str, str] | None:
+    key = (api_key or "").strip()
     if not key:
         return None
     return {"Authorization": f"Bearer {key}"}
@@ -26,13 +26,14 @@ def _base() -> str:
     return os.getenv("ZERNIO_BASE_URL", "https://zernio.com/api/v1").rstrip("/")
 
 
-def sync_posts(db: Session, business_id: str) -> None:
+def sync_posts(db: Session, business_id: str, api_keys: list[str] | None = None) -> None:
     """Update local jobs from Zernio. YouTube can stay on uploading after TikTok is live."""
     now = time.time()
     if now - _synced.get(business_id, 0) < 30:
         return
     _synced[business_id] = now
-    headers = _headers()
+    keys = [key.strip() for key in (api_keys or []) if key and key.strip()]
+    headers = _headers(keys[0]) if keys else None
     db.query(PublishJob).filter(
         PublishJob.business_id == business_id,
         PublishJob.error.ilike("%already scheduled%"),
@@ -50,12 +51,20 @@ def sync_posts(db: Session, business_id: str) -> None:
         by_post.setdefault(job.zernio_post_id, []).append(job)
     changed = False
     for post_id, group in by_post.items():
-        try:
-            response = httpx.get(f"{_base()}/posts/{post_id}", headers=headers, timeout=12)
-            if response.status_code >= 400:
+        body = None
+        for key in keys:
+            auth = _headers(key)
+            if auth is None:
                 continue
-            body = response.json()
-        except (httpx.HTTPError, ValueError):
+            try:
+                response = httpx.get(f"{_base()}/posts/{post_id}", headers=auth, timeout=12)
+                if response.status_code >= 400:
+                    continue
+                body = response.json()
+                break
+            except (httpx.HTTPError, ValueError):
+                continue
+        if body is None:
             continue
         post = body.get("post") or body.get("data") or body
         if isinstance(post, dict) and isinstance(post.get("post"), dict):
@@ -94,8 +103,21 @@ def sync_posts(db: Session, business_id: str) -> None:
         db.commit()
 
 
-def analytics_posts() -> list[dict]:
-    headers = _headers()
+def analytics_posts(api_keys: list[str] | None = None) -> list[dict]:
+    rows: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for key in api_keys or []:
+        for row in _analytics_for_key(key):
+            ident = (row["post_id"], row["platform"])
+            if ident in seen:
+                continue
+            seen.add(ident)
+            rows.append(row)
+    return rows
+
+
+def _analytics_for_key(api_key: str) -> list[dict]:
+    headers = _headers(api_key)
     if headers is None:
         return []
     try:

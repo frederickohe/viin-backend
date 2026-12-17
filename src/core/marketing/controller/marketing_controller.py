@@ -114,6 +114,10 @@ class PublishRequest(BaseModel):
     publish_now: bool = True
 
 
+class ZernioConnect(BaseModel):
+    api_key: str = Field(min_length=8, max_length=400)
+
+
 class MetricsWrite(BaseModel):
     views: Optional[int] = None
     likes: Optional[int] = None
@@ -154,6 +158,28 @@ def activate_agent(
 ):
     user_id = current_user_id(authjwt, db)
     return _call(lambda: MarketingService(db).activate_agent(user_id, agent_id))
+
+
+@marketing_routes.post("/zernio")
+def connect_zernio(
+    payload: ZernioConnect,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    MarketingService(db).ensure(user_id)
+    return _call(lambda: MarketingService(db).connect_zernio(user_id, payload.api_key))
+
+
+@marketing_routes.delete("/zernio/{index}")
+def disconnect_zernio(
+    index: int,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    MarketingService(db).ensure(user_id)
+    return _call(lambda: MarketingService(db).disconnect_zernio(user_id, index))
 
 
 @marketing_routes.get("/workspace")
@@ -214,6 +240,24 @@ class StrategyRun(BaseModel):
     replace: bool = False
 
 
+class OwnerStrategy(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    objective: str = ""
+    audience: str = ""
+    concept: str = ""
+    brief: str = ""
+    hook: str = ""
+    storyline: str = ""
+    visual_direction: str = ""
+    caption: str = ""
+    hashtags: str = ""
+    call_to_action: str = ""
+    suggested_day: str = ""
+    why: str = ""
+    platforms: list[str] = []
+    tasks: str = ""
+
+
 class StepUpdate(BaseModel):
     status: str
 
@@ -221,6 +265,17 @@ class StepUpdate(BaseModel):
 class IdeaScore(BaseModel):
     score: int = Field(ge=1, le=5)
     note: str = ""
+
+
+@marketing_routes.post("/strategy")
+def add_owner_strategy(
+    payload: OwnerStrategy,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    MarketingService(db).ensure(user_id)
+    return _call(lambda: MarketingService(db).add_owner_strategy(user_id, payload.model_dump()))
 
 
 @marketing_routes.post("/strategy/run")

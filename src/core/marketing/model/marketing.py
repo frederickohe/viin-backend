@@ -30,6 +30,7 @@ class MarketingBusiness(Base):
     objectives: Mapped[str] = mapped_column(Text, default="")
     restrictions: Mapped[str] = mapped_column(Text, default="")
     social_accounts: Mapped[dict] = mapped_column(JSON, default=dict)
+    zernio_keys: Mapped[list] = mapped_column(JSON, default=list)
     flow_mode: Mapped[str] = mapped_column(String(20), default="gates")
     gate_generation: Mapped[bool] = mapped_column(Boolean, default=True)
     gate_posting: Mapped[bool] = mapped_column(Boolean, default=True)

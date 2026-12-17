@@ -164,6 +164,9 @@ def week_dict(row: StrategyWeek, ideas: list[StrategyIdea]) -> dict:
 
 
 def businesses_for(db: Session, owner_user_id: str) -> list[MarketingBusiness]:
+    from core.marketing.service.columns import ensure_flow_columns
+
+    ensure_flow_columns()
     return (
         db.query(MarketingBusiness)
         .filter(MarketingBusiness.owner_user_id == owner_user_id)
@@ -392,22 +395,15 @@ def _submissions(
     return found
 
 
-def _account_status() -> list[dict]:
-    from core.marketing.zernio_accounts import PUBLISH_PLATFORMS, connected_accounts
+def _account_status(business: MarketingBusiness) -> list[dict]:
+    from core.marketing.zernio_accounts import profiles_for
 
-    by_platform = {item["platform"]: item for item in connected_accounts()}
-    return [
-        {
-            "platform": platform,
-            "name": (by_platform.get(platform) or {}).get("name") or "",
-            "connected": platform in by_platform,
-        }
-        for platform in PUBLISH_PLATFORMS
-    ]
+    return profiles_for(business)
 
 
 def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
-    from core.marketing.llm import text_provider, video_ready, zernio_ready
+    from core.marketing.llm import text_provider, video_ready
+    from core.marketing.zernio_accounts import api_keys_for, slot_views
 
     packages = catalog_for(db, business.id)
     week = latest_week(db, business.id)
@@ -431,8 +427,9 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
         "keys": {
             "text": text_provider(),
             "video": video_ready(),
-            "zernio": zernio_ready(),
-            "accounts": _account_status(),
+            "zernio": bool(api_keys_for(business)),
+            "accounts": _account_status(business),
+            "zernio_accounts": slot_views(business),
         },
         "server_today": datetime.now(timezone.utc).date().isoformat(),
         "agents": [

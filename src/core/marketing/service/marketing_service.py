@@ -10,7 +10,7 @@ from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from core.marketing.llm import complete, parse_json_array, text_provider, video_ready, zernio_ready
+from core.marketing.llm import complete, parse_json_array, text_provider, video_ready
 from core.marketing.service.columns import ensure_flow_columns
 from core.marketing.model.marketing import (
     CatalogItem,
@@ -82,9 +82,10 @@ class MarketingService:
     def workspace(self, owner_user_id: str) -> dict:
         business = self.ensure(owner_user_id)
         try:
+            from core.marketing.zernio_accounts import api_keys_for
             from core.marketing.zernio_posts import sync_posts
 
-            sync_posts(self.db, business.id)
+            sync_posts(self.db, business.id, api_keys_for(business))
         except Exception as exc:
             logger.warning("[MARKETING] Post status refresh failed: {}", exc)
         return workspace_payload(self.db, business)
@@ -112,7 +113,11 @@ class MarketingService:
             rows.append(personal)
         for row in rows:
             row.active = row.id == personal.id
-        self.db.commit()
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            raise ValueError("The other agent could not be opened. Try again in a moment.") from None
         return self.workspace(owner_user_id)
 
     def activate_agent(self, owner_user_id: str, agent_id: str) -> dict:
@@ -130,11 +135,13 @@ class MarketingService:
     def analytics(self, owner_user_id: str) -> dict:
         from datetime import datetime as dt
 
+        from core.marketing.zernio_accounts import api_keys_for
         from core.marketing.zernio_posts import analytics_posts, remember_metrics, sync_posts
 
         business = require_business(self.db, owner_user_id)
-        sync_posts(self.db, business.id)
-        remote = analytics_posts()
+        keys = api_keys_for(business)
+        sync_posts(self.db, business.id, keys)
+        remote = analytics_posts(keys)
         jobs = (
             self.db.query(PublishJob)
             .filter(PublishJob.business_id == business.id)
@@ -182,6 +189,22 @@ class MarketingService:
             )
         self.db.commit()
         return {"posts": rows, "refreshed_at": dt.now(timezone.utc).isoformat()}
+
+    def connect_zernio(self, owner_user_id: str, api_key: str) -> dict:
+        from core.marketing.zernio_accounts import connect_key
+
+        business = require_business(self.db, owner_user_id)
+        connect_key(business, api_key)
+        self.db.commit()
+        return self.workspace(owner_user_id)
+
+    def disconnect_zernio(self, owner_user_id: str, index: int) -> dict:
+        from core.marketing.zernio_accounts import remove_key
+
+        business = require_business(self.db, owner_user_id)
+        remove_key(business, index)
+        self.db.commit()
+        return self.workspace(owner_user_id)
 
     def update_business(self, owner_user_id: str, fields: dict) -> dict:
         business = require_business(self.db, owner_user_id)
@@ -357,6 +380,89 @@ class MarketingService:
             self._after_strategy(owner_user_id)
         return self.workspace(owner_user_id)
 
+    def add_owner_strategy(self, owner_user_id: str, fields: dict) -> dict:
+        business = require_business(self.db, owner_user_id)
+        title = str(fields.get("title") or "").strip()
+        if not title:
+            raise ValueError("Give the strategy a title")
+        platforms: list[str] = []
+        for name in fields.get("platforms") or ["instagram", "tiktok", "youtube"]:
+            key = str(name).strip().lower()
+            if key in ZERNIO_PLATFORMS and key not in platforms:
+                platforms.append(key)
+        if not platforms:
+            raise ValueError("Choose at least one of Instagram, TikTok, or YouTube")
+        brief = str(fields.get("brief") or "").strip()
+        concept = str(fields.get("concept") or "").strip() or brief
+        storyline = str(fields.get("storyline") or "").strip()
+        payload = {
+            "title": title[:160],
+            "objective": str(fields.get("objective") or "awareness").strip()[:80] or "awareness",
+            "audience": str(fields.get("audience") or "").strip()[:500],
+            "concept": concept[:1200],
+            "hook": str(fields.get("hook") or "").strip()[:400],
+            "storyline": storyline[:2000],
+            "visual_direction": str(fields.get("visual_direction") or "").strip()[:1200],
+            "caption": str(fields.get("caption") or "").strip()[:2000],
+            "hashtags": str(fields.get("hashtags") or "").strip()[:300],
+            "call_to_action": str(fields.get("call_to_action") or "").strip()[:200],
+            "platforms": platforms,
+            "suggested_day": str(fields.get("suggested_day") or "").strip()[:20],
+            "why": str(fields.get("why") or "").strip()[:1500],
+            "brief": brief[:8000],
+        }
+        steps = []
+        for line in str(fields.get("tasks") or "").splitlines():
+            task_title = line.strip()
+            if not task_title:
+                continue
+            steps.append({"kind": "work", "title": task_title[:160], "detail": "", "status": "open"})
+            if len(steps) == 5:
+                break
+        steps.append(
+            {
+                "kind": "content",
+                "title": f"Make the video: {title[:120]}",
+                "detail": (storyline or concept or brief)[:1500],
+                "status": "open",
+            }
+        )
+        prompts = []
+        video_prompt = "\n\n".join(
+            part for part in (payload["hook"], payload["storyline"], payload["visual_direction"]) if part
+        )
+        if video_prompt:
+            prompts.append({"kind": "video", "title": "Video", "prompt": video_prompt[:3000]})
+        if payload["visual_direction"]:
+            prompts.append({"kind": "image", "title": "Image", "prompt": payload["visual_direction"][:3000]})
+        caption_prompt = "\n".join(
+            part for part in (payload["caption"], payload["hashtags"], payload["call_to_action"]) if part
+        )
+        if caption_prompt:
+            prompts.append({"kind": "resource", "title": "Caption", "prompt": caption_prompt[:3000]})
+        payload["steps"] = steps
+        payload["prompts"] = prompts
+        week_of = datetime.now(timezone.utc).date()
+        week = week_exists(self.db, business.id, week_of)
+        if week is None:
+            from core.marketing.model.marketing import StrategyWeek
+
+            week = StrategyWeek(
+                id=new_id(),
+                business_id=business.id,
+                week_of=week_of,
+                source="owner",
+                owner_note="",
+                created_at=datetime.now(timezone.utc),
+            )
+            self.db.add(week)
+            self.db.flush()
+        idea = add_idea(self.db, week, payload)
+        idea.status = "approved"
+        self.db.commit()
+        self.open_task(owner_user_id, idea.id, "human", "You")
+        return self.workspace(owner_user_id)
+
     def decide_idea(self, owner_user_id: str, idea_id: str, action: str, note: str) -> dict:
         business = require_business(self.db, owner_user_id)
         idea = find_owned_idea(self.db, business.id, idea_id)
@@ -503,64 +609,68 @@ class MarketingService:
         if version.review_status != "approved":
             raise ValueError("Publish only an approved video")
         idea = find_owned_idea(self.db, business.id, task.idea_id)
-        from core.marketing.zernio_accounts import account_map
-        from sqlalchemy.orm.attributes import flag_modified
+        from core.marketing.zernio_accounts import account_map, api_keys_for
 
-        connected = account_map()
-        stored = dict(business.social_accounts or {})
-        for platform, account_id in connected.items():
-            stored[platform] = account_id
-        stored.pop("facebook", None)
-        business.social_accounts = stored
-        flag_modified(business, "social_accounts")
+        keys = api_keys_for(business)
         content = " ".join(part for part in [version.caption, idea.hashtags] if part).strip()
-        targets: list[tuple[str, str]] = []
-        skipped: list[tuple[str, str]] = []
-        for platform in ZERNIO_PLATFORMS:
-            account_id = connected.get(platform) or str(stored.get(platform) or "").strip()
-            if account_id:
-                targets.append((platform, account_id))
-            else:
-                skipped.append((platform, f"{platform.title()} is not connected in Zernio yet."))
+        posts: list[tuple[str, list[tuple[str, str]]]] = []
+        covered: set[str] = set()
+        for key in keys:
+            connected = account_map(key)
+            targets = [(platform, connected[platform]) for platform in ZERNIO_PLATFORMS if platform in connected]
+            for platform, _account in targets:
+                covered.add(platform)
+            if targets:
+                posts.append((key, targets))
+        skipped = [
+            (platform, f"{platform.title()} is not connected on this agent's Zernio accounts.")
+            for platform in ZERNIO_PLATFORMS
+            if platform not in covered
+        ]
 
-        zernio_id = ""
-        public_by_platform: dict[str, str] = {}
         shared_error = ""
-        if targets and not zernio_ready():
-            shared_error = "ZERNIO_API_KEY is not set on the server."
-        elif targets:
-            zernio_id, public_by_platform, shared_error = self._zernio_post(
-                content=content,
-                video_url=version.video_url,
-                targets=targets,
-                publish_now=publish_now,
-                title=idea.title,
-            )
+        if not keys:
+            shared_error = "Connect a Zernio account for this agent before posting."
 
         self.db.query(PublishJob).filter(
             PublishJob.version_id == version.id,
             PublishJob.status.in_(["needs_setup", "skipped", "failed"]),
         ).delete(synchronize_session=False)
-        for platform, _account in targets:
-            status = "failed"
-            error = shared_error
-            url = public_by_platform.get(platform, "")
-            if not shared_error and (url or zernio_id):
-                status = "published" if publish_now else "scheduled"
-                error = ""
-            self.db.add(
-                PublishJob(
-                    id=new_id(),
-                    version_id=version.id,
-                    business_id=business.id,
-                    platform=platform,
-                    status=status,
-                    zernio_post_id=zernio_id,
-                    public_url=url,
-                    error=error,
-                    created_at=datetime.now(timezone.utc),
+
+        any_posted = False
+        if keys:
+            for key, targets in posts:
+                zernio_id, public_by_platform, error = self._zernio_post(
+                    content=content,
+                    video_url=version.video_url,
+                    targets=targets,
+                    publish_now=publish_now,
+                    title=idea.title,
+                    api_key=key,
                 )
-            )
+                if error and not shared_error:
+                    shared_error = error
+                for platform, _account in targets:
+                    status = "failed"
+                    job_error = error
+                    url = public_by_platform.get(platform, "")
+                    if not error and (url or zernio_id):
+                        status = "published" if publish_now else "scheduled"
+                        job_error = ""
+                        any_posted = True
+                    self.db.add(
+                        PublishJob(
+                            id=new_id(),
+                            version_id=version.id,
+                            business_id=business.id,
+                            platform=platform,
+                            status=status,
+                            zernio_post_id=zernio_id,
+                            public_url=url,
+                            error=job_error,
+                            created_at=datetime.now(timezone.utc),
+                        )
+                    )
         for platform, reason in skipped:
             self.db.add(
                 PublishJob(
@@ -571,13 +681,13 @@ class MarketingService:
                     status="skipped",
                     zernio_post_id="",
                     public_url="",
-                    error=reason,
+                    error=reason if keys else shared_error,
                     created_at=datetime.now(timezone.utc),
                 )
             )
-        if targets and not shared_error:
+        if any_posted:
             task.status = "published" if publish_now else "scheduled"
-        elif not targets:
+        elif not posts:
             task.status = "approved"
         task.updated_at = datetime.now(timezone.utc)
         self.db.commit()
@@ -1188,6 +1298,7 @@ class MarketingService:
         targets: list[tuple[str, str]],
         publish_now: bool,
         title: str,
+        api_key: str,
     ) -> tuple[str, dict[str, str], str]:
         base = os.getenv("ZERNIO_BASE_URL", "https://zernio.com/api/v1").rstrip("/")
         payload: dict = {
@@ -1214,7 +1325,7 @@ class MarketingService:
             response = httpx.post(
                 f"{base}/posts",
                 headers={
-                    "Authorization": f"Bearer {os.environ['ZERNIO_API_KEY'].strip()}",
+                    "Authorization": f"Bearer {api_key.strip()}",
                     "Content-Type": "application/json",
                 },
                 json=payload,
