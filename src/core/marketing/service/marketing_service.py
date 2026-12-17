@@ -136,15 +136,16 @@ class MarketingService:
         self.db.refresh(business)
         return business
 
-    def workspace(self, owner_user_id: str) -> dict:
+    def workspace(self, owner_user_id: str, *, sync: bool = True) -> dict:
         business = self.ensure(owner_user_id)
-        try:
-            from core.marketing.zernio_accounts import api_keys_for
-            from core.marketing.zernio_posts import sync_posts
+        if sync:
+            try:
+                from core.marketing.zernio_accounts import api_keys_for
+                from core.marketing.zernio_posts import sync_posts
 
-            sync_posts(self.db, business.id, api_keys_for(business))
-        except Exception as exc:
-            logger.warning("[MARKETING] Post status refresh failed: {}", exc)
+                sync_posts(self.db, business.id, api_keys_for(business))
+            except Exception as exc:
+                logger.warning("[MARKETING] Post status refresh failed: {}", exc)
         return workspace_payload(self.db, business)
 
     def open_personal(self, owner_user_id: str) -> dict:
@@ -1286,18 +1287,20 @@ class MarketingService:
 
         business = require_business(self.db, owner_user_id)
         task = find_owned_task(self.db, business.id, task_id)
-        allowed = {"video/mp4", "video/quicktime", "video/webm"}
+        allowed = {"video/mp4", "video/quicktime", "video/webm", "video/x-m4v", "video/3gpp", "video/mpeg"}
         kind = (content_type or "").split(";")[0].strip().lower()
         name = (file_name or "").lower()
-        if kind not in allowed:
-            if name.endswith(".mp4"):
+        if kind not in allowed and not kind.startswith("video/"):
+            if name.endswith(".mp4") or name.endswith(".m4v"):
                 kind = "video/mp4"
             elif name.endswith(".mov"):
                 kind = "video/quicktime"
             elif name.endswith(".webm"):
                 kind = "video/webm"
+            elif name.endswith(".mkv"):
+                kind = "video/x-matroska"
             else:
-                raise ValueError("Upload an mp4, mov, or webm video")
+                raise ValueError("Upload a video file")
         safe = "".join(ch for ch in file_name if ch.isalnum() or ch in ".-")[:80] or "video.mp4"
         try:
             url = StorageService().upload_file(
@@ -1316,7 +1319,7 @@ class MarketingService:
         task.error = ""
         task.updated_at = datetime.now(timezone.utc)
         self.db.commit()
-        return self.workspace(owner_user_id)
+        return self.workspace(owner_user_id, sync=False)
 
     def continue_task(self, owner_user_id: str, task_id: str) -> dict:
         business = require_business(self.db, owner_user_id)
