@@ -56,7 +56,8 @@ def business_dict(row: MarketingBusiness, notify_phone: str = "") -> dict:
         "flow_mode": row.flow_mode or "gates",
         "gate_generation": True if row.gate_generation is None else bool(row.gate_generation),
         "gate_posting": True if row.gate_posting is None else bool(row.gate_posting),
-        "content_source": row.content_source or "ai",
+        "content_source": "remotion" if (row.content_source or "remotion") == "ai" else (row.content_source or "remotion"),
+        "strategy_count": 3 if row.strategy_count is None else int(row.strategy_count),
         "trigger_weekday": 5 if row.trigger_weekday is None else int(row.trigger_weekday),
         "trigger_hour": 9 if row.trigger_hour is None else int(row.trigger_hour),
         "trigger_minute": 0 if row.trigger_minute is None else int(row.trigger_minute),
@@ -402,7 +403,7 @@ def _account_status(business: MarketingBusiness) -> list[dict]:
 
 
 def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
-    from core.marketing.llm import text_provider, video_ready
+    from core.marketing.llm import remotion_ready, text_provider, video_ready
     from core.marketing.zernio_accounts import api_keys_for, slot_views
 
     packages = catalog_for(db, business.id)
@@ -427,6 +428,7 @@ def workspace_payload(db: Session, business: MarketingBusiness) -> dict:
         "keys": {
             "text": text_provider(),
             "video": video_ready(),
+            "remotion": remotion_ready(),
             "zernio": bool(api_keys_for(business)),
             "accounts": _account_status(business),
             "zernio_accounts": slot_views(business),

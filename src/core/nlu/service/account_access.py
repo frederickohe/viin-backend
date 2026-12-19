@@ -45,7 +45,7 @@ def channel_type(user_id: str) -> str:
 def telegram_link_instruction_message() -> str:
     return (
         "This Telegram chat isn't connected to your Viin account yet.\n\n"
-        "To connect, send your Viin phone number exactly like this:\n"
+        "To connect the content agent, send your Viin phone number exactly like this:\n"
         "link 0247291736\n\n"
         "(Replace with the phone number on your account.)\n\n"
         f"New here? Create a free account at {signup_url()}, verify your phone via OTP, "
@@ -216,7 +216,8 @@ def telegram_link_success_message(user: User) -> str:
     display_phone = convert_to_local_ghana_format(user.phone or "") or user.phone or "your account"
     return (
         f"You're all set, {first_name}! "
-        f"I've connected this chat to {display_phone}. What can I help you with?"
+        f"This chat is connected to {display_phone}.\n\n"
+        "I'm your content agent. Send /week for this week's ideas, or /plan to draft new ones."
     )
 
 

@@ -1,23 +1,16 @@
 import logging
 import os
+import subprocess
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import requests
 
+from core.webhooks.service.telegram_content import CONTENT_BOT_COMMANDS
+
 logger = logging.getLogger(__name__)
 
-VIIN_BOT_COMMANDS: list[dict[str, str]] = [
-    {"command": "start", "description": "Start chatting with Viin"},
-    {"command": "help", "description": "See what Viin can do"},
-    {"command": "link", "description": "Connect your Viin phone number"},
-    {"command": "unlink", "description": "Disconnect this chat from Viin"},
-    {"command": "briefing", "description": "Today's tasks and overdue items"},
-    {"command": "weekly", "description": "Tasks and reminders for this week"},
-    {"command": "monthly", "description": "Overview for the rest of this month"},
-    {"command": "yesterday", "description": "What was due yesterday"},
-    {"command": "addtask", "description": "Add a new task or reminder"},
-]
+VIIN_BOT_COMMANDS = CONTENT_BOT_COMMANDS
 
 
 class TelegramService:
@@ -36,6 +29,11 @@ class TelegramService:
     def api_base(self) -> str:
         return f"https://api.telegram.org/bot{self.bot_token}"
 
+    def _redact(self, text: str) -> str:
+        if self.bot_token and text:
+            return text.replace(self.bot_token, "[redacted]")
+        return text
+
     def _post(self, method: str, payload: Optional[dict] = None) -> Optional[dict]:
         if not self.is_configured:
             logger.error("TELEGRAM_BOT_TOKEN is not configured")
@@ -51,9 +49,9 @@ class TelegramService:
                 return None
             return data
         except requests.exceptions.RequestException as exc:
-            logger.error("Telegram API %s request failed: %s", method, exc)
+            logger.error("Telegram API %s request failed: %s", method, self._redact(str(exc)))
             if hasattr(exc, "response") and exc.response is not None:
-                logger.error("Response content: %s", exc.response.text)
+                logger.error("Response content: %s", self._redact(exc.response.text))
             return None
 
     def send_message(
@@ -111,9 +109,57 @@ class TelegramService:
                 return False
             return True
         except requests.exceptions.RequestException as exc:
-            logger.error("Telegram sendAudio request failed: %s", exc)
+            logger.error("Telegram sendAudio request failed: %s", self._redact(str(exc)))
             if hasattr(exc, "response") and exc.response is not None:
-                logger.error("Response content: %s", exc.response.text)
+                logger.error("Response content: %s", self._redact(exc.response.text))
+            return False
+
+    def download_file(self, file_id: str) -> Optional[bytes]:
+        result = self._post("getFile", {"file_id": file_id})
+        path = ((result or {}).get("result") or {}).get("file_path")
+        if not path:
+            return None
+        try:
+            response = requests.get(f"https://api.telegram.org/file/bot{self.bot_token}/{path}", timeout=30)
+            response.raise_for_status()
+        except requests.exceptions.RequestException as exc:
+            logger.error("Telegram file download failed: %s", self._redact(str(exc)))
+            return None
+        return response.content
+
+    def send_voice(self, chat_id: int | str, audio_bytes: bytes) -> bool:
+        """Send a spoken reply. Opus when ffmpeg is available, otherwise an audio file."""
+        if not audio_bytes or not self.is_configured:
+            return False
+        voice = _mp3_to_ogg(audio_bytes)
+        if voice:
+            return self._send_file(chat_id, "sendVoice", "voice", "voice.ogg", voice, "audio/ogg")
+        return self.send_audio(chat_id, audio_bytes, mime_type="audio/mpeg", filename="viin.mp3")
+
+    def _send_file(
+        self,
+        chat_id: int | str,
+        method: str,
+        field: str,
+        filename: str,
+        payload: bytes,
+        mime_type: str,
+    ) -> bool:
+        try:
+            response = requests.post(
+                f"{self.api_base}/{method}",
+                data={"chat_id": chat_id},
+                files={field: (filename, payload, mime_type)},
+                timeout=60,
+            )
+            response.raise_for_status()
+            body = response.json()
+            if not body.get("ok"):
+                logger.error("Telegram %s failed: %s", method, body)
+                return False
+            return True
+        except requests.exceptions.RequestException as exc:
+            logger.error("Telegram %s request failed: %s", method, self._redact(str(exc)))
             return False
 
     @staticmethod
@@ -218,3 +264,33 @@ class TelegramService:
         payload = {"commands": commands or VIIN_BOT_COMMANDS}
         result = self._post("setMyCommands", payload)
         return result is not None
+
+
+def _mp3_to_ogg(audio_bytes: bytes) -> Optional[bytes]:
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                "pipe:0",
+                "-c:a",
+                "libopus",
+                "-b:a",
+                "32k",
+                "-f",
+                "ogg",
+                "pipe:1",
+            ],
+            input=audio_bytes,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    return proc.stdout

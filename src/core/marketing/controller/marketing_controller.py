@@ -60,6 +60,7 @@ class BusinessUpdate(BaseModel):
     gate_generation: Optional[bool] = None
     gate_posting: Optional[bool] = None
     content_source: Optional[str] = None
+    strategy_count: Optional[int] = None
     trigger_weekday: Optional[int] = None
     trigger_hour: Optional[int] = None
     trigger_minute: Optional[int] = None
@@ -143,6 +144,20 @@ def get_analytics(authjwt: AuthJWT = Depends(validate_token), db: Session = Depe
     user_id = current_user_id(authjwt, db)
     MarketingService(db).ensure(user_id)
     return _call(lambda: MarketingService(db).analytics(user_id))
+
+
+class AnalyticsClear(BaseModel):
+    id: str = Field(min_length=1, max_length=300)
+
+
+@marketing_routes.post("/analytics/clear")
+def clear_analytics(
+    payload: AnalyticsClear,
+    authjwt: AuthJWT = Depends(validate_token),
+    db: Session = Depends(get_db),
+):
+    user_id = current_user_id(authjwt, db)
+    return _call(lambda: MarketingService(db).clear_analytics_post(user_id, payload.id))
 
 
 @marketing_routes.post("/agents/personal")

@@ -111,6 +111,9 @@ services:
       TELEGRAM_WEBHOOK_URL: ${TELEGRAM_WEBHOOK_URL:-https://api.viin.app/api/v1/webhooks/telegram}
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
       TELEGRAM_AUTO_SET_WEBHOOK: ${TELEGRAM_AUTO_SET_WEBHOOK:-true}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-21m00Tcm4TlvDq8ikWAM}
+      ELEVENLABS_MODEL_ID: ${ELEVENLABS_MODEL_ID:-eleven_turbo_v2_5}
       
       # OTP Configuration
       OTP_EXPIRE_MINUTES: ${OTP_EXPIRE_MINUTES:-5}
@@ -148,6 +151,8 @@ services:
       VEO_USE_X_GOOG_API_KEY: ${VEO_USE_X_GOOG_API_KEY:-false}
       VEO_POLL_INTERVAL_SECONDS: ${VEO_POLL_INTERVAL_SECONDS:-10}
       VEO_MAX_POLL_SECONDS: ${VEO_MAX_POLL_SECONDS:-600}
+      REMOTION_RENDER_URL: ${REMOTION_RENDER_URL:-http://remotion:3921}
+      REMOTION_RENDER_TOKEN: ${REMOTION_RENDER_TOKEN:-}
 
       CONTABO_ACCESS_KEY: ${CONTABO_ACCESS_KEY:-e59e33a21a72b214bfc6aeb3e2fcd711}
       CONTABO_SECRET_KEY: ${CONTABO_SECRET_KEY:-939a59165a7490c08e78311d26182118}
@@ -173,6 +178,31 @@ services:
         condition: service_healthy
     networks:
       - viin_network
+      - caddy
+
+  remotion:
+    build:
+      context: ../viin-anim
+      dockerfile: Dockerfile
+    image: viin-backend-remotion:latest
+    container_name: viin_remotion
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      PORT: 3921
+      REMOTION_RENDER_TOKEN: ${REMOTION_RENDER_TOKEN:-}
+      REMOTION_LICENSE_KEY: ${REMOTION_LICENSE_KEY:-}
+    networks:
+      - viin_network
+
+  studio:
+    image: viin-backend-remotion:latest
+    container_name: viin_studio
+    restart: unless-stopped
+    command: ["npx", "remotion", "studio", "--ipv4", "--no-open", "--port=3000"]
+    environment:
+      NODE_ENV: development
+    networks:
       - caddy
 
 volumes:

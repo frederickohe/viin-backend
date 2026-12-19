@@ -10,11 +10,12 @@ from loguru import logger
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from core.marketing.llm import complete, parse_json_array, text_provider, video_ready
+from core.marketing.llm import complete, parse_json_array, remotion_ready, text_provider, video_ready
 from core.marketing.service.columns import ensure_flow_columns
 from core.marketing.model.marketing import (
     CatalogItem,
     ContentTask,
+    StrategyIdea,
     ContentVersion,
     MarketingBusiness,
     MarketingLesson,
@@ -22,7 +23,7 @@ from core.marketing.model.marketing import (
     PublishJob,
 )
 from core.marketing.planner import deterministic_ideas, deterministic_personal_ideas, sanitize_model_ideas
-from core.marketing.seed import GIFTMO_PROFILE, PERSONAL_PROFILE, STARTER_PACKAGES
+from core.marketing.seed import GIFTMO_PROFILE, OLD_PERSONAL_DESCRIPTION, PERSONAL_PROFILE
 from core.marketing.service.records import (
     add_idea,
     catalog_for,
@@ -118,26 +119,24 @@ class MarketingService:
             **GIFTMO_PROFILE,
         )
         self.db.add(business)
-        self.db.flush()
-        for package in STARTER_PACKAGES:
-            self.db.add(
-                CatalogItem(
-                    id=new_id(),
-                    business_id=business.id,
-                    available=False,
-                    price_ghs=None,
-                    photo_url="",
-                    created_at=datetime.now(timezone.utc),
-                    updated_at=datetime.now(timezone.utc),
-                    **package,
-                )
-            )
         self.db.commit()
         self.db.refresh(business)
         return business
 
+    def _sync_shop(self, business: MarketingBusiness) -> None:
+        try:
+            from core.marketing.shop_catalog import sync_giftmo_catalog
+
+            sync_giftmo_catalog(self.db, business)
+        except Exception as exc:
+            logger.warning("[MARKETING] GiftMo shop sync failed: {}", exc)
+
     def workspace(self, owner_user_id: str, *, sync: bool = True) -> dict:
         business = self.ensure(owner_user_id)
+        if (business.kind or "business") == "personal":
+            self._refresh_personal_profile(business)
+        else:
+            self._sync_shop(business)
         if sync:
             try:
                 from core.marketing.zernio_accounts import api_keys_for
@@ -147,6 +146,15 @@ class MarketingService:
             except Exception as exc:
                 logger.warning("[MARKETING] Post status refresh failed: {}", exc)
         return workspace_payload(self.db, business)
+
+    def _refresh_personal_profile(self, business: MarketingBusiness) -> None:
+        current = (business.description or "").strip()
+        if current and current != OLD_PERSONAL_DESCRIPTION:
+            return
+        for key, value in PERSONAL_PROFILE.items():
+            setattr(business, key, value)
+        business.updated_at = datetime.now(timezone.utc)
+        self.db.commit()
 
     def open_personal(self, owner_user_id: str) -> dict:
         self.ensure(owner_user_id)
@@ -214,8 +222,14 @@ class MarketingService:
             if job is not None:
                 remember_metrics(self.db, job, item)
                 seen.add((job.zernio_post_id, job.platform))
+            post_key = (
+                f"{item['post_id']}:{item['platform']}"
+                if item.get("post_id")
+                else f"url:{item['platform']}:{item.get('url') or item.get('published_at')}"
+            )
             rows.append(
                 {
+                    "id": post_key,
                     "platform": item["platform"],
                     "status": item["status"] or (job.status if job else ""),
                     "url": item["url"] or (job.public_url if job else ""),
@@ -232,8 +246,10 @@ class MarketingService:
                 continue
             if job.status == "skipped":
                 continue
+            post_key = f"{job.zernio_post_id}:{job.platform}" if job.zernio_post_id else f"job:{job.id}"
             rows.append(
                 {
+                    "id": post_key,
                     "platform": job.platform,
                     "status": job.status,
                     "url": job.public_url or "",
@@ -245,8 +261,25 @@ class MarketingService:
                     "note": job.error or "",
                 }
             )
+        hidden = {str(item) for item in (business.dismissed_posts or [])}
+        rows = [row for row in rows if row.get("id") not in hidden]
         self.db.commit()
         return {"posts": rows, "refreshed_at": dt.now(timezone.utc).isoformat()}
+
+    def clear_analytics_post(self, owner_user_id: str, post_id: str) -> dict:
+        from sqlalchemy.orm.attributes import flag_modified
+
+        business = require_business(self.db, owner_user_id)
+        key = (post_id or "").strip()
+        if not key:
+            raise ValueError("Choose a post to clear")
+        current = [str(item) for item in (business.dismissed_posts or [])]
+        if key not in current:
+            current.append(key)
+        business.dismissed_posts = current[-200:]
+        flag_modified(business, "dismissed_posts")
+        self.db.commit()
+        return self.analytics(owner_user_id)
 
     def connect_zernio(self, owner_user_id: str, api_key: str) -> dict:
         from core.marketing.zernio_accounts import connect_key
@@ -302,9 +335,16 @@ class MarketingService:
                 raise ValueError("Choose autonomous or human gates")
         if "content_source" in fields and fields["content_source"] is not None:
             source = str(fields["content_source"])
-            if source not in {"ai", "human"}:
-                raise ValueError("Content must come from AI or a person")
+            if source == "ai":
+                source = "remotion"
+            if source not in {"remotion", "veo", "human"}:
+                raise ValueError("Choose a Remotion animation, the video API, or a person")
             business.content_source = source
+        if "strategy_count" in fields and fields["strategy_count"] is not None:
+            count = int(fields["strategy_count"])
+            if count < 1 or count > 8:
+                raise ValueError("Ask for between 1 and 8 strategies")
+            business.strategy_count = count
         if "trigger_weekday" in fields and fields["trigger_weekday"] is not None:
             weekday = int(fields["trigger_weekday"])
             if weekday < 0 or weekday > 6:
@@ -518,8 +558,16 @@ class MarketingService:
         idea = find_owned_idea(self.db, business.id, idea_id)
         if idea.status != "approved":
             raise ValueError("Approve the idea before production")
-        if path not in {"ai", "human"}:
-            raise ValueError("Path must be ai or human")
+        if path not in {"ai", "human", "remotion", "veo"}:
+            raise ValueError("Choose Remotion, the video API, or a person")
+        engine = path
+        if path == "ai":
+            engine = self._content_source(business)
+        if engine == "human":
+            path = "human"
+        else:
+            path = "ai"
+            engine = engine if engine in {"remotion", "veo"} else "remotion"
         existing = (
             self.db.query(ContentTask)
             .filter(ContentTask.idea_id == idea.id, ContentTask.status.notin_(["rejected", "failed"]))
@@ -553,6 +601,7 @@ class MarketingService:
                 idea.caption or "",
                 idea.hook or "",
                 idea.title or "",
+                engine,
             )
         return self.workspace(owner_user_id)
 
@@ -775,7 +824,19 @@ class MarketingService:
         return self.workspace(owner_user_id)
 
     def _content_source(self, business: MarketingBusiness) -> str:
-        return business.content_source if business.content_source in {"ai", "human"} else "ai"
+        source = business.content_source or "remotion"
+        if source == "ai":
+            return "remotion"
+        if source in {"remotion", "veo", "human"}:
+            return source
+        return "remotion"
+
+    def _strategy_count(self, business: MarketingBusiness) -> int:
+        try:
+            count = int(business.strategy_count or 3)
+        except (TypeError, ValueError):
+            count = 3
+        return max(1, min(8, count))
 
     def _gate_generation(self, business: MarketingBusiness) -> bool:
         if business.gate_generation is None:
@@ -817,11 +878,16 @@ class MarketingService:
         for job in jobs:
             jobs_by_version.setdefault(job.version_id, []).append(job)
         ranked = sorted(ideas, key=lambda idea: (idea.score is None, -(idea.score or 0)))
-        lines = []
+        executed: list[str] = []
+        drafted: list[str] = []
+        done_status = {"in_review", "approved", "published", "scheduled", "revision_requested"}
         for idea in ranked[:24]:
             views = likes = comments = 0
             posts: list[str] = []
+            ran = False
             for task in tasks_by_idea.get(idea.id, []):
+                if task.status in done_status or versions_by_task.get(task.id):
+                    ran = True
                 for version_id in versions_by_task.get(task.id, []):
                     for job in jobs_by_version.get(version_id, []):
                         snap = metrics.get(job.id)
@@ -832,11 +898,29 @@ class MarketingService:
                         posts.append(f"{job.platform}:{job.status}")
             score = f"{idea.score}/5" if idea.score else "unscored"
             note = f" Note: {(idea.score_note or '')[:160]}" if idea.score_note else ""
-            lines.append(
-                f"- score {score} | {idea.status} | {idea.title} | {idea.objective} | {(idea.concept or '')[:220]} "
+            line = (
+                f"- score {score} | {idea.status} | {idea.title} | hook: {(idea.hook or '')[:140]} | "
+                f"story: {(idea.storyline or idea.concept or '')[:220]} | {idea.objective} "
                 f"Result: views={views} likes={likes} comments={comments} posts={', '.join(posts) or 'none'}.{note}"
             )
-        return "\n".join(lines)
+            (executed if ran else drafted).append(line)
+        return (
+            "Executed strategies. The next ideas must follow these, with a different video each time.\n"
+            + ("\n".join(executed) if executed else "None have been made into a video yet.")
+            + "\n\nCreated but not executed. Do not repeat these titles, hooks, or storylines.\n"
+            + ("\n".join(drafted) if drafted else "None.")
+        )
+
+    def _blocked_phrases(self, business_id: str) -> list[str]:
+        from core.marketing.service.records import ideas_for_business
+
+        phrases: list[str] = []
+        for idea in ideas_for_business(self.db, business_id):
+            if idea.title:
+                phrases.append(idea.title)
+            if idea.hook:
+                phrases.append(idea.hook)
+        return phrases
 
     def _open_configured_task(self, owner_user_id: str, idea_id: str) -> None:
         business = require_business(self.db, owner_user_id)
@@ -1140,9 +1224,11 @@ class MarketingService:
         history: str,
         owner_note: str,
     ):
+        count = self._strategy_count(business)
+        blocked = self._blocked_phrases(business.id)
         if (business.kind or "business") == "personal":
-            return self._personal_ideas(business, lessons, week_of, history, owner_note)
-        fallback = deterministic_ideas(packages, today=week_of, lessons=lessons)
+            return self._personal_ideas(business, lessons, week_of, history, owner_note, count, blocked)
+        fallback = deterministic_ideas(packages, today=week_of, lessons=lessons, count=count, blocked=blocked)
         if text_provider() == "none":
             return fallback, "rules"
         available = [
@@ -1162,11 +1248,17 @@ class MarketingService:
         unavailable = [p["name"] for p in packages if not p["available"]]
         system = (
             "You are the marketing manager for this gift business. "
-            "Return only a JSON array of exactly 3 strategies. "
+            f"Return only a JSON array of exactly {count} strategies. "
             "Each strategy must be specific enough that a person can carry it out this week "
             "and still be building a customer who orders again. "
-            "Read the business, the in-stock catalog, the kept strategies, the past posts, and the lessons. "
-            "Repeat the shape of strategies scored 4 or 5. Do not repeat strategies scored 1 or 2. "
+            "Read the business, the in-stock catalog, the executed strategies, the past posts, and the lessons. "
+            "Every new strategy must come from a strategy that was already created and then executed. "
+            "Name that earlier strategy in why, and say which part worked. "
+            "Then write a different video: a new hook, a new sequence of shots, and a new reason to watch. "
+            "Do not copy a title, hook, opening line, or storyline from the lists. "
+            "Do not invent a campaign that is unrelated to an executed strategy. "
+            "If nothing has been executed yet, use the catalog for this first run and say that in why. "
+            "Keep the offer shape of strategies scored 4 or 5. Leave behind anything scored 1 or 2. "
             "If a number is missing, say so. "
             "Use package_id only from the in-stock list. Use null when the strategy is not about one package. "
             "Never invent a product, a price, a testimonial, a delivery time, or a package that is not in stock. "
@@ -1202,7 +1294,7 @@ class MarketingService:
             f"Past posts:\n{history}\n"
             f"Lessons: {lessons or ['None recorded.']}\n"
             f"Today: {week_of.isoformat()}\n"
-            f"Owner direction to perfect: {owner_note or 'None. Propose the strategy yourself.'}\n"
+            f"Owner direction to perfect: {owner_note or 'None. Continue an executed strategy with a new video.'}\n"
             "Fields for each strategy: title, objective, audience, package_id, concept, hook, storyline, "
             "visual_direction, caption, hashtags, call_to_action, platforms, suggested_day, why, brief, steps, prompts. "
             "concept is one sentence. why is why this creates customers over time. "
@@ -1213,24 +1305,39 @@ class MarketingService:
         try:
             text = complete(system, user, max_tokens=6000, timeout=100)
             parsed = parse_json_array(text or "")
-            cleaned = sanitize_model_ideas(parsed, packages, today=week_of, lessons=lessons)
+            cleaned = sanitize_model_ideas(
+                parsed, packages, today=week_of, lessons=lessons, limit=count, blocked=blocked
+            )
             return cleaned, text_provider()
         except Exception as exc:
             logger.warning("[MARKETING] Strategy model failed, using catalog rules: {}", exc)
             return fallback, "rules"
 
-    def _personal_ideas(self, business: MarketingBusiness, lessons: list[str], week_of: date, history: str, owner_note: str):
-        fallback = deterministic_personal_ideas(today=week_of, lessons=lessons)
+    def _personal_ideas(
+        self,
+        business: MarketingBusiness,
+        lessons: list[str],
+        week_of: date,
+        history: str,
+        owner_note: str,
+        count: int = 3,
+        blocked: list[str] | None = None,
+    ):
+        fallback = deterministic_personal_ideas(today=week_of, lessons=lessons, count=count)
         if text_provider() == "none":
             return fallback, "rules"
         system = (
-            "You plan a personal tech channel. The owner shoots every video. "
-            "Return only a JSON array of exactly 3 strategies. "
+            "You plan Tech Man Fred, a practical tech channel for everyday Ghanaians. The owner shoots every video. "
+            "Stay inside the channel description: phone hacks, money and jobs, practical AI, and digital safety. "
+            f"Return only a JSON array of exactly {count} strategies. "
             "Each one is a video they can film this week, plus the work around it, "
             "and how the series keeps a viewer coming back. "
             "Do not invent a product, a sponsor, a price, a gift package, or a view count. "
-            "Read the kept strategies. Repeat the shape of anything scored 4 or 5. "
-            "Do not repeat anything scored 1 or 2. "
+            "Build each video from one that was already created and executed. "
+            "Name that earlier video in why. The new video needs a different hook and a different sequence. "
+            "Do not copy a title, hook, or storyline. "
+            "If nothing has been executed yet, this is the first run. "
+            "Keep the shape of anything scored 4 or 5. Do not repeat anything scored 1 or 2. "
             "platforms may only be tiktok, youtube, and instagram. "
             "Each brief is 220 to 380 words. Each strategy has 4 steps: one content step for the video they film, "
             "and work steps for the shot list, the edit, and replying to comments. "
@@ -1256,7 +1363,9 @@ class MarketingService:
         try:
             text = complete(system, user, max_tokens=6000, timeout=100)
             parsed = parse_json_array(text or "")
-            cleaned = sanitize_model_ideas(parsed, [], today=week_of, lessons=lessons)
+            cleaned = sanitize_model_ideas(
+                parsed, [], today=week_of, lessons=lessons, limit=count, blocked=blocked
+            )
             return cleaned, text_provider()
         except Exception as exc:
             logger.warning("[MARKETING] Personal strategy failed, using a filmed-video plan: {}", exc)
@@ -1371,6 +1480,69 @@ class MarketingService:
         self.publish_version(owner_user_id, version_id, True)
         return self.workspace(owner_user_id)
 
+    @staticmethod
+    def _render_with_remotion(db: Session, task: ContentTask) -> str:
+        from core.marketing.remotion_render import (
+            build_giftmo_props,
+            narration_script,
+            render_giftmo,
+            upload_bytes,
+        )
+
+        idea = db.query(StrategyIdea).filter(StrategyIdea.id == task.idea_id).one()
+        business = db.query(MarketingBusiness).filter(MarketingBusiness.id == task.business_id).one()
+        recent_ids = [
+            row.package_id
+            for row in db.query(StrategyIdea)
+            .filter(StrategyIdea.business_id == business.id, StrategyIdea.id != idea.id)
+            .order_by(StrategyIdea.created_at.desc())
+            .limit(8)
+            .all()
+            if row.package_id
+        ]
+        catalog = (
+            db.query(CatalogItem)
+            .filter(CatalogItem.business_id == business.id, CatalogItem.available.is_(True))
+            .all()
+        )
+
+        def as_package(row: CatalogItem) -> dict:
+            return {
+                "name": row.name,
+                "level": row.level,
+                "category_code": row.category_code,
+                "price_ghs": row.price_ghs,
+                "photo_url": row.photo_url,
+            }
+
+        package = None
+        hero = next((row for row in catalog if row.id == idea.package_id), None)
+        if hero is not None:
+            package = as_package(hero)
+        others = [row for row in catalog if row.id != idea.package_id]
+        others.sort(key=lambda row: (row.id in recent_ids, recent_ids.index(row.id) if row.id in recent_ids else -1))
+        props = build_giftmo_props(
+            hook=idea.hook or "",
+            call_to_action=idea.call_to_action or "",
+            tagline=business.tagline or "",
+            package=package,
+            narration_src="",
+            storyline=idea.storyline or "",
+            concept=idea.concept or "",
+            caption=idea.caption or "",
+            also=[as_package(row) for row in others[:2]],
+        )
+        from core.tts.elevenlabs import elevenlabs_configured, synthesize
+
+        if not elevenlabs_configured():
+            raise RuntimeError("ElevenLabs is not configured, so the ad was not rendered without a voice.")
+        audio = synthesize(narration_script(props))
+        if not audio:
+            raise RuntimeError("ElevenLabs did not return a voiceover, so the ad was not rendered.")
+        props["narrationSrc"] = upload_bytes(audio, f"{task.id}-narration.mp3", "audio/mpeg")
+        video = render_giftmo(props)
+        return upload_bytes(video, f"{task.id}-ad.mp4", "video/mp4")
+
     def _start_ai(
         self,
         task_id: str,
@@ -1382,6 +1554,7 @@ class MarketingService:
         caption: str,
         hook: str,
         title: str,
+        engine: str = "remotion",
     ) -> None:
         prompt = (
             f"Title: {title}\nHook: {hook}\nStory: {storyline}\n"
@@ -1413,25 +1586,26 @@ class MarketingService:
                         logger.warning("[MARKETING] Script model failed: {}", exc)
                 task.script = script
                 task.storyboard = storyboard
-                if not video_ready():
-                    task.status = "failed"
-                    task.error = (
-                        "Script is saved. Video was not generated because GOOGLE_API_KEY or VEO_MODEL "
-                        "is not set. Assign a creator, or set those keys and start a new AI task."
-                    )
-                    task.updated_at = datetime.now(timezone.utc)
-                    db.commit()
-                    MarketingService(db)._sms_once(
-                        db.query(MarketingBusiness).filter(MarketingBusiness.id == task.business_id).one(),
-                        f"fail:{task.id}",
-                        "Viin could not make the video. Open the console: https://viin.app/dashboard",
-                    )
-                    return
-                from core.agent.tools.google_veo.google_veo_service import GoogleVeoService
+                if engine == "veo":
+                    if not video_ready():
+                        task.status = "failed"
+                        task.error = "Script is saved. The video API is not configured on the server."
+                        task.updated_at = datetime.now(timezone.utc)
+                        db.commit()
+                        return
+                    from core.agent.tools.google_veo.google_veo_service import GoogleVeoService
 
-                url = asyncio.run(
-                    GoogleVeoService().generate_video_and_store(prompt[:2000], user_id=owner_user_id)
-                )
+                    url = asyncio.run(
+                        GoogleVeoService().generate_video_and_store(prompt[:2000], user_id=owner_user_id)
+                    )
+                else:
+                    if not remotion_ready():
+                        task.status = "failed"
+                        task.error = "Script is saved. The Remotion render service is not configured."
+                        task.updated_at = datetime.now(timezone.utc)
+                        db.commit()
+                        return
+                    url = MarketingService._render_with_remotion(db, task)
                 db.add(
                     ContentVersion(
                         id=new_id(),

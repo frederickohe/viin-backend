@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 from typing import Any
 
@@ -140,19 +141,91 @@ def _idea(
     }
 
 
+def _norm(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
+
+def _blocked_set(blocked: list[str] | None) -> set[str]:
+    return {item for item in (_norm(value) for value in (blocked or [])) if item}
+
+
+def _near(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    short, long = (left, right) if len(left) <= len(right) else (right, left)
+    if len(short) < 12:
+        return False
+    return short in long and len(short) / len(long) >= 0.92
+
+
+def _is_blocked(title: str, hook: str, blocked: set[str]) -> bool:
+    title_n = _norm(title)
+    hook_n = _norm(hook)
+    return any(_near(title_n, item) or (hook_n and hook_n == item) for item in blocked)
+
+
+def _package_angles(package: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
+    name = package["name"]
+    contents = package.get("contents") or "what the catalog lists inside it"
+    return [
+        (
+            f"Who {name} is for",
+            "sales",
+            f"Name the person who would receive {name}, then show only that package.",
+            f"This is for someone who needs {name}.",
+            f"Open on the person it is for. Show {name}. End on the one reason to send it this week.",
+        ),
+        (
+            f"The note inside {name}",
+            "engagement",
+            f"The card and one real item from {name}, not a tour of the whole shop.",
+            f"The note in {name} is the part they keep.",
+            f"Open on the card. Reveal one item that is actually in {name}: {contents}. End on sending it.",
+        ),
+        (
+            f"Send {name} from abroad",
+            "awareness",
+            f"A buyer who is not in Ghana chooses {name} and it arrives at home.",
+            f"You are away. {name} can still arrive at home.",
+            f"Open on the distance. Show {name} being packed. End on the person who receives it.",
+        ),
+        (
+            f"Open {name}",
+            "sales",
+            f"Unbox {name} and name only the items listed for it.",
+            f"What is actually inside {name}?",
+            f"Hook, then each catalog item in {name}, then the card and ribbon, then the call to action.",
+        ),
+    ]
+
+
+def _idea_count(count: int) -> int:
+    try:
+        value = int(count)
+    except (TypeError, ValueError):
+        value = 3
+    return max(1, min(8, value))
+
+
 def deterministic_ideas(
     packages: list[dict[str, Any]],
     *,
     today: date | None = None,
     lessons: list[str] | None = None,
+    count: int = 3,
+    blocked: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Three ideas. Product ideas use in-stock packages only."""
+    """Product ideas use in-stock packages only. count is how many to return."""
+    count = _idea_count(count)
     today = today or date.today()
     available = [p for p in packages if p.get("available")]
     upcoming = occasions_within(today)
     lesson = lessons[0] if lessons else ""
     lesson_bit = f" Last lesson: {lesson}" if lesson else ""
-    days = ["Monday", "Wednesday", "Friday"]
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    taken = _blocked_set(blocked)
 
     ideas: list[dict[str, Any]] = []
     if upcoming and available:
@@ -161,9 +234,12 @@ def deterministic_ideas(
             (p for p in available if p.get("category_code") == occasion["category_code"]),
             available[0],
         )
-        ideas.append(
+        occasion_title = f"{occasion['name']} with {match['name']}"
+        occasion_hook = f"{occasion['name']} is close. The gift can already be on its way."
+        if not _is_blocked(occasion_title, occasion_hook, taken):
+            ideas.append(
             _idea(
-                title=f"{occasion['name']} with {match['name']}",
+                title=occasion_title,
                 objective="sales",
                 audience="People buying a gift in Ghana, or from abroad for someone at home",
                 package=match,
@@ -182,24 +258,31 @@ def deterministic_ideas(
                 why=f"{occasion['name']} falls inside the next two weeks, and {match['name']} is in stock.{lesson_bit}",
                 day=days[0],
             )
-        )
+            )
+            taken.add(_norm(occasion_title))
 
     for package in available:
-        if len(ideas) >= 3:
+        if len(ideas) >= count:
             break
         if any(i.get("package_id") == package.get("id") for i in ideas):
             continue
+        chosen = None
+        for title, objective, concept, hook, storyline in _package_angles(package):
+            if not _is_blocked(title, hook, taken):
+                chosen = (title, objective, concept, hook, storyline)
+                break
+        if chosen is None:
+            continue
+        title, objective, concept, hook, storyline = chosen
         ideas.append(
             _idea(
-                title=f"Open {package['name']}",
-                objective="sales" if len(ideas) == 0 else "engagement",
+                title=title,
+                objective=objective,
                 audience=package.get("audience") or "Someone choosing a ready-made gift",
                 package=package,
-                concept=f"Unbox {package['name']} and name only the items listed for it.",
-                hook=f"What is actually inside {package['name']}?",
-                storyline=(
-                    f"Hook, then each catalog item in {package['name']}, then the card and ribbon, then the call to action."
-                ),
+                concept=concept,
+                hook=hook,
+                storyline=storyline,
                 caption=(
                     f"{package['name']} is packed and ready. "
                     + (package.get("contents") or "See the package for what is inside.")
@@ -207,9 +290,10 @@ def deterministic_ideas(
                 hashtags="#GiftMo #GiftBox #Ghana",
                 call_to_action="View the package",
                 why=f"{package['name']} is marked in stock.{lesson_bit}",
-                day=days[len(ideas) % 3],
+                day=days[len(ideas) % len(days)],
             )
         )
+        taken.add(_norm(title))
 
     fillers = [
         (
@@ -231,9 +315,15 @@ def deterministic_ideas(
             "Need gifts for a team or a client list?",
         ),
     ]
-    for title, objective, concept, hook in fillers:
-        if len(ideas) >= 3:
-            break
+    extra = 0
+    while len(ideas) < count and extra < 40:
+        title, objective, concept, hook = fillers[extra % len(fillers)]
+        if extra >= len(fillers) or _is_blocked(title, hook, taken):
+            title = f"{title} {extra + 1}"
+        if _is_blocked(title, hook, taken):
+            extra += 1
+            continue
+        extra += 1
         ideas.append(
             _idea(
                 title=title,
@@ -247,55 +337,61 @@ def deterministic_ideas(
                 hashtags="#GiftMo #Ghana",
                 call_to_action="Visit GiftMo" if objective != "corporate leads" else "Enquire for corporate gifts",
                 why="No further in-stock package was available for a product post." + lesson_bit,
-                day=days[len(ideas) % 3],
+                day=days[len(ideas) % len(days)],
             )
         )
-    return ideas[:3]
+    return ideas[:count]
 
 
 def deterministic_personal_ideas(
     *,
     today: date | None = None,
     lessons: list[str] | None = None,
+    count: int = 3,
 ) -> list[dict[str, Any]]:
-    """Three video plans for a person who films their own tech videos."""
+    """Video plans for a person who films their own tech videos."""
+    count = _idea_count(count)
     today = today or date.today()
     lesson = lessons[0] if lessons else ""
     lesson_bit = f" Last lesson: {lesson}" if lesson else ""
-    days = ["Monday", "Wednesday", "Friday"]
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     topics = [
         (
-            "Show one thing you built this week",
-            "Film the result first, then the two steps that made it. Cut anything that is not the point.",
-            "Open on the working result. Then the one decision that made it work. End by naming the next video.",
+            "One Android setting to turn on before you need it",
+            "Film the phone screen. Show the setting, why it matters in Ghana, and the one tap that turns it on.",
+            "Open on the problem. Show the setting. End on the viewer doing it on their own phone.",
         ),
         (
-            "A tool, shown on your screen",
-            "Record the screen and your voice. One task, start to finish, no tour of every button.",
-            "Start with the problem. Do the task once. Close on what you would do differently next time.",
+            "Check the real wallet, not the SMS",
+            "A MoMo or airtime alert can be fake. Show how to confirm the balance or the transaction in the real app or USSD menu.",
+            "Show the alert. Do not tap a link in it. Open the wallet yourself and check whether the money is really there.",
         ),
         (
-            "A mistake worth keeping",
-            "Film the failure and the fix. Do not invent a number of people who hit the same bug.",
-            "Show what broke. Show the fix. Say who this saves time for, without a fake testimonial.",
+            "One AI tool for a school or work task",
+            "Pick one real task. Show the prompt, the result, and what the viewer should still check themselves.",
+            "Name the task. Do it once on screen. Say what the tool got wrong, if anything.",
         ),
     ]
     ideas = []
-    for index, (title, concept, storyline) in enumerate(topics):
+    while len(ideas) < count:
+        index = len(ideas)
+        title, concept, storyline = topics[index % len(topics)]
+        if index >= len(topics):
+            title = f"{title} {index + 1}"
         ideas.append(
             _idea(
                 title=title,
                 objective="audience",
-                audience="People who want the practical version, not a product pitch",
+                audience="Everyday Ghanaians who want one practical phone tip",
                 package=None,
                 concept=concept,
                 hook=title,
                 storyline=storyline,
                 caption=f"{title}. Filmed as it happened.",
-                hashtags="#buildinpublic #tech",
+                hashtags="#TechManFred #Ghana #TechTips",
                 call_to_action="Follow for the next one",
                 why=f"The owner shoots this. The audience comes back when the next video continues the same thread.{lesson_bit}",
-                day=days[index],
+                day=days[index % len(days)],
             )
         )
         ideas[-1]["visual_direction"] = (
@@ -327,7 +423,7 @@ def deterministic_personal_ideas(
             },
         ]
         ideas[-1]["platforms"] = ["tiktok", "youtube", "instagram"]
-    return ideas
+    return ideas[:count]
 
 
 def _steps(raw: Any) -> list[dict[str, str]]:
@@ -424,8 +520,9 @@ def sanitize_model_ideas(
     lessons: list[str] | None = None,
     limit: int = 3,
     fill: bool = True,
+    blocked: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Keep model ideas that cite an in-stock package id, and fill up to three."""
+    """Keep model ideas that cite an in-stock package id, and fill up to limit."""
     allowed = {p["id"]: p for p in packages if p.get("available") and p.get("id")}
     kept: list[dict[str, Any]] = []
     for item in raw:
@@ -436,7 +533,8 @@ def sanitize_model_ideas(
         if package_id and package is None:
             continue
         title = str(item.get("title") or "").strip()
-        if not title:
+        hook = str(item.get("hook") or "").strip()
+        if not title or _is_blocked(title, hook, _blocked_set(blocked)):
             continue
         raw_platforms = item.get("platforms") or ["instagram", "tiktok", "youtube"]
         if not isinstance(raw_platforms, list):
@@ -468,7 +566,7 @@ def sanitize_model_ideas(
                 "package_id": package["id"] if package else None,
                 "package_name": package["name"] if package else None,
                 "concept": str(item.get("concept") or "")[:1200],
-                "hook": str(item.get("hook") or "")[:400],
+                "hook": hook[:400],
                 "storyline": str(item.get("storyline") or "")[:2000],
                 "visual_direction": str(
                     item.get("visual_direction")
@@ -489,7 +587,13 @@ def sanitize_model_ideas(
             break
 
     if fill and len(kept) < limit:
-        filler = deterministic_ideas(packages, today=today, lessons=lessons)
+        filler = deterministic_ideas(
+            packages,
+            today=today,
+            lessons=lessons,
+            count=limit,
+            blocked=[*(blocked or []), *(idea["title"] for idea in kept), *(idea["hook"] for idea in kept)],
+        )
         used = {i["title"] for i in kept}
         for idea in filler:
             if len(kept) >= limit:

@@ -12,7 +12,9 @@ _STATEMENTS = (
     "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS flow_mode VARCHAR(20) DEFAULT 'gates'",
     "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS gate_generation BOOLEAN DEFAULT true",
     "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS gate_posting BOOLEAN DEFAULT true",
-    "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS content_source VARCHAR(20) DEFAULT 'ai'",
+    "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS content_source VARCHAR(20) DEFAULT 'remotion'",
+    "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS strategy_count INTEGER DEFAULT 3",
+    "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS dismissed_posts JSON DEFAULT '[]'::json",
     "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS trigger_weekday INTEGER DEFAULT 5",
     "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS trigger_hour INTEGER DEFAULT 9",
     "ALTER TABLE marketing_businesses ADD COLUMN IF NOT EXISTS trigger_minute INTEGER DEFAULT 0",
@@ -31,7 +33,9 @@ _STATEMENTS = (
     "UPDATE marketing_businesses SET gate_generation = true WHERE gate_generation IS NULL",
     "UPDATE marketing_businesses SET gate_posting = true WHERE gate_posting IS NULL",
     "UPDATE marketing_businesses SET gate_generation = false, gate_posting = false WHERE flow_mode = 'autonomous'",
-    "UPDATE marketing_businesses SET content_source = 'ai' WHERE content_source IS NULL",
+    "UPDATE marketing_businesses SET content_source = 'remotion' WHERE content_source IS NULL OR content_source = 'ai'",
+    "UPDATE marketing_businesses SET strategy_count = 3 WHERE strategy_count IS NULL",
+    "UPDATE marketing_businesses SET dismissed_posts = '[]'::json WHERE dismissed_posts IS NULL",
     "UPDATE marketing_strategy_weeks SET owner_note = '' WHERE owner_note IS NULL",
     "UPDATE marketing_strategy_ideas SET brief = '' WHERE brief IS NULL",
     "UPDATE marketing_strategy_ideas SET steps = '[]'::json WHERE steps IS NULL",
@@ -57,6 +61,8 @@ _STATEMENTS = (
     "ALTER TABLE marketing_strategy_ideas ALTER COLUMN objective TYPE TEXT",
     "ALTER TABLE marketing_strategy_ideas ALTER COLUMN hashtags TYPE TEXT",
     "ALTER TABLE marketing_strategy_ideas ALTER COLUMN suggested_day TYPE VARCHAR(80)",
+    "ALTER TABLE marketing_catalog_items ADD COLUMN IF NOT EXISTS source_key VARCHAR(80) DEFAULT ''",
+    "UPDATE marketing_catalog_items SET source_key = '' WHERE source_key IS NULL",
 )
 
 

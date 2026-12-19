@@ -18,6 +18,10 @@ def text_provider() -> str:
     return "none"
 
 
+def remotion_ready() -> bool:
+    return bool(os.getenv("REMOTION_RENDER_URL", "").strip())
+
+
 def video_ready() -> bool:
     return bool(
         os.getenv("GOOGLE_API_KEY", "").strip()

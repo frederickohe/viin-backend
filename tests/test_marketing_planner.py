@@ -59,3 +59,22 @@ def test_model_idea_with_unknown_package_is_dropped():
     assert cleaned[0]["title"] == "Real box"
     assert all(idea["package_id"] in {None, "box-1"} for idea in cleaned)
     assert len(cleaned) == 3
+
+
+def test_a_repeated_title_is_not_planned_again():
+    ideas = deterministic_ideas(
+        [
+            {
+                "id": "box-1",
+                "name": "Birthday Mini",
+                "category_code": "GTOBDY",
+                "contents": "Card",
+                "available": True,
+            }
+        ],
+        today=date(2026, 3, 1),
+        count=1,
+        blocked=["Who Birthday Mini is for", "This is for someone who needs Birthday Mini."],
+    )
+    assert ideas[0]["title"] != "Who Birthday Mini is for"
+    assert "Birthday Mini" in ideas[0]["title"]

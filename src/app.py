@@ -29,6 +29,7 @@ from core.memory.controller.memory_controller import memory_routes
 from core.integrations.controller.google_calendar_controller import google_calendar_routes
 from core.trading.controller.trading_controller import trading_routes
 from core.marketing.controller.marketing_controller import marketing_routes
+from core.assistant.controller import assistant_routes
 
 from utilities.dbconfig import Base, engine
 from config import settings
@@ -82,9 +83,10 @@ async def lifespan(app: FastAPI):
             if telegram.set_webhook():
                 info = telegram.get_webhook_info() or {}
                 logger.info(
-                    "[APP_STARTUP] Telegram webhook active: url=%s pending=%s",
+                    "[APP_STARTUP] Telegram webhook active: url=%s pending=%s secret=%s",
                     info.get("url"),
                     info.get("pending_update_count"),
+                    "set" if telegram.webhook_secret else "missing",
                 )
             else:
                 logger.warning("[APP_STARTUP] Telegram webhook registration failed")
@@ -206,6 +208,7 @@ app.include_router(
     prefix="/api/v1/marketing",
     tags=["Marketing Agent"],
 )
+app.include_router(assistant_routes, prefix="/api/v1/assistant", tags=["Content Assistant"])
 
 # JWT Authentication Settings
 class JWTSettings(BaseSettings):

@@ -5,7 +5,7 @@ from __future__ import annotations
 GIFTMO_PROFILE = {
     "name": "GiftMo",
     "market": "Ghana, including people abroad who send gifts home",
-    "store_url": "",
+    "store_url": "https://giftmoshop.com/shop",
     "tagline": "Make Every Moment Worth Celebrating.",
     "description": (
         "GiftMo is an online gift shop. Customers choose a curated package, "
@@ -30,21 +30,43 @@ GIFTMO_PROFILE = {
     ),
 }
 
+OLD_PERSONAL_DESCRIPTION = (
+    "A personal tech channel. The owner shoots the videos. "
+    "Each strategy is a topic to film, how to shoot it, and how to post it."
+)
+
 PERSONAL_PROFILE = {
-    "name": "Tech",
-    "market": "People who watch practical tech videos",
-    "store_url": "",
-    "tagline": "",
+    "name": "Tech Man Fred",
+    "market": "Everyday Ghanaians",
+    "store_url": "https://www.youtube.com/@techmanfred",
+    "tagline": "Tech made practical. Tech made Ghanaian.",
     "description": (
-        "A personal tech channel. The owner shoots the videos. "
-        "Each strategy is a topic to film, how to shoot it, and how to post it."
+        "Tech Man Fred, youtube.com/@techmanfred, makes short practical tech videos for everyday Ghanaians. "
+        "Technology does not have to be complicated. The channel breaks down tech, AI, phones, online money, jobs, "
+        "and digital safety in plain language. "
+        "Phone hacks: hidden features, useful tricks, apps, and tips to get more from a phone. "
+        "Tech for money and jobs: AI tools, online opportunities, digital skills, and practical ways technology helps someone work. "
+        "Practical AI: real tools and simple ways to use AI for work, business, school, and everyday life. "
+        "Digital safety: how to protect a phone, accounts, money, and personal information from scams. "
+        "Recent videos include finding a lost Android phone, checking whether a MoMo notification is real or fake, "
+        "keeping WhatsApp chats when changing phones, stopping MTN airtime from disappearing, "
+        "and using one AI tool instead of paying for several apps. "
+        "Each video shows one thing the viewer can do on their own phone. The owner films it."
     ),
-    "voice": "Direct and practical. Talk like someone who filmed the thing and is showing how it works.",
-    "audience": "People learning a tool, a build, or a workflow.",
-    "objectives": "A steady audience that comes back for the next video.",
+    "voice": (
+        "Plain Ghanaian English. Talk to one person holding a phone. Short sentences. "
+        "Show the tap or the setting. No hype, and no lecture."
+    ),
+    "audience": (
+        "Everyday Ghanaians using Android phones, MoMo, WhatsApp, airtime, and AI apps "
+        "for work, school, money, and daily life."
+    ),
+    "objectives": "A steady audience that comes back for the next practical tip.",
     "restrictions": (
-        "The owner films the video. Do not invent a product, a sponsor, a price, or a viewer count. "
-        "Do not pitch gift packages. Do not claim a result that was not recorded."
+        "The owner films the video. Stay on phone tips, money safety, practical AI, and digital safety for Ghana. "
+        "Do not invent a product, a sponsor, a price, a scam method, or a viewer count. "
+        "Do not pitch gift packages. Do not claim a result that was not recorded. "
+        "Do not tell a viewer to confront someone over a lost phone or a scam."
     ),
 }
 
